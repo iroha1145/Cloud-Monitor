@@ -23,7 +23,7 @@ import {
   type Session,
   type Subscription,
 } from "./data";
-import { clientName, providerName } from "./vendors";
+import { clientName, providerName, quotaProductName } from "./vendors";
 import "./secondary.css";
 import { BrandIcon } from "./BrandIcon";
 import { MetricTooltip } from "./MetricTooltip";
@@ -219,6 +219,10 @@ function DeviceCard({
   data,
 }: { device: Device; total: number } & SecondaryProps) {
   const [expanded, setExpanded] = useState(false);
+  // A device without a lifetime total has no lifetime cost either; the zero
+  // the hub fills in is not a measured free total.
+  const lifetimeCost = device.allTimeUnknown && !device.periods.allTime.costUsd
+    ? null : device.periods.allTime.costUsd;
   const Icon = /linux|ubuntu|debian|server/i.test(device.platform)
     ? Server
     : /mac/i.test(device.platform)
@@ -399,7 +403,9 @@ function DeviceCard({
               rows={[
                 {
                   label: "完整用量",
-                  value: `${fullNumber(device.periods[key].totalTokens)} 词元`,
+                  value: key === "allTime" && device.allTimeUnknown
+                    ? "未提供"
+                    : `${fullNumber(device.periods[key].totalTokens)} 词元`,
                 },
                 { label: "估算费用", value: usd(device.periods[key].costUsd) },
                 {
@@ -412,7 +418,9 @@ function DeviceCard({
               <div className="sv-device-stat sv-detail-trigger" data-feel-item="row">
                 <span className="sv-metric-label">{label}</span>
                 <span className="sv-metric-value">
-                  {compact(device.periods[key].totalTokens)}
+                  {key === "allTime" && device.allTimeUnknown
+                    ? "未提供"
+                    : compact(device.periods[key].totalTokens)}
                 </span>
               </div>
             </MetricTooltip>
@@ -422,13 +430,13 @@ function DeviceCard({
             rows={[
               { label: "今日费用", value: usd(device.periods.today.costUsd) },
               { label: "本月费用", value: usd(device.periods.month.costUsd) },
-              { label: "累计费用", value: usd(device.periods.allTime.costUsd) },
+              { label: "累计费用", value: usd(lifetimeCost) },
             ]}
           >
             <div className="sv-device-stat sv-detail-trigger" data-feel-item="row">
               <span className="sv-metric-label">累计费用</span>
               <span className="sv-metric-value">
-                {usd(device.periods.allTime.costUsd)}
+                {usd(lifetimeCost)}
               </span>
             </div>
           </MetricTooltip>
@@ -691,6 +699,11 @@ function QuotaAccountDetails({ quota, data }: { quota: Quota; data: DashboardDat
     usageRows.push(["本月支出", summaryMoney(balance.monthSpend)]);
   if (balance?.allTimeSpend != null)
     usageRows.push(["累计支出", summaryMoney(balance.allTimeSpend)]);
+  // Tool fees are shown beside the spend totals, never added into them.
+  if (balance?.searchSpend != null)
+    usageRows.push(["联网搜索费用", summaryMoney(balance.searchSpend)]);
+  if (balance?.fetchSpend != null)
+    usageRows.push(["网页抓取费用", summaryMoney(balance.fetchSpend)]);
   if (balance?.quotaGroup) usageRows.push(["额度组", balance.quotaGroup]);
   if (balance?.expiresAt)
     usageRows.push(["账户额度到期", detailDateTime(balance.expiresAt, data.timeZone)]);
@@ -747,8 +760,9 @@ function QuotaAccountDetails({ quota, data }: { quota: Quota; data: DashboardDat
   );
 }
 
-function QuotaWindow({ quota, data }: { quota: Quota; data: DashboardData }) {
+function QuotaWindow({ quota, data, showProduct = false }: { quota: Quota; data: DashboardData; showProduct?: boolean }) {
   const percent = quotaPercent(quota);
+  const product = quota.productId ? quotaProductName(quota.provider, quota.productId) : "";
   const color =
     percent !== null && percent >= 90
       ? "sv-progress-danger"
@@ -765,6 +779,7 @@ function QuotaWindow({ quota, data }: { quota: Quota; data: DashboardData }) {
     { label: "服务", value: providerName(quota.provider) },
     { label: "账户", value: quota.account || "未提供" },
   ];
+  if (product) detailRows.push({ label: "产品", value: product });
   if (percent !== null)
     detailRows.push(
       { label: "已用比例", value: `${fullNumber(percent)}%` },
@@ -837,7 +852,7 @@ function QuotaWindow({ quota, data }: { quota: Quota; data: DashboardData }) {
     >
       <div className="sv-quota-window sv-detail-trigger" data-feel-item="row">
         <div className="sv-progress-label">
-          <span>{quota.label}</span>
+          <span>{showProduct && product ? `${product} · ` : ""}{quota.label}</span>
           <strong className="sv-quota-value">
             {headline.value}
             {headline.label && <small>{headline.label}</small>}
@@ -1142,7 +1157,10 @@ export function QuotaView({ data }: SecondaryProps) {
                   </div>
                   <div className="sv-quota-windows">
                     {group.map((quota) => (
-                      <QuotaWindow key={quota.id} quota={quota} data={data} />
+                      <QuotaWindow key={quota.id} quota={quota} data={data}
+                        // One account can hold several products (OpenCode Go
+                        // and Zen); name them only when the card mixes them.
+                        showProduct={new Set(group.map((item) => item.productId || "")).size > 1} />
                     ))}
                   </div>
                   <QuotaAccountDetails quota={first} data={data} />
@@ -1253,6 +1271,8 @@ export function HistoryView({ data }: SecondaryProps) {
               session.name,
               session.project,
               session.client,
+              // The table shows the product name, so search finds it too.
+              clientName(session.client),
               session.device,
               ...session.models,
             ].some((value) =>
@@ -1279,6 +1299,10 @@ export function HistoryView({ data }: SecondaryProps) {
     (sum, day) => sum + day.totalTokens,
     0,
   );
+  // The official History counts across every device and, once each of them
+  // reports its whole calendar, across all time.
+  const lifetime = data.calendar?.summary;
+  const lifetimeSpan = data.calendar?.complete ? "全部历史" : "最近 12 个月";
   function exportCsv() {
     downloadCsv(
       `cloud-monitor-sessions-${selectedDay || dateKey(data.generatedAt, data.timeZone) || "export"}.csv`,
@@ -1304,15 +1328,19 @@ export function HistoryView({ data }: SecondaryProps) {
         <SummaryItem
           icon={<CalendarDays />}
           label="活跃天数"
-          value={activeDays}
+          value={lifetime?.activeDays ?? activeDays}
           unit="天"
-          foot={`共记录 ${data.activity.length} 天`}
+          foot={lifetime?.activeDays == null
+            ? `共记录 ${data.activity.length} 天`
+            : `${lifetimeSpan}${lifetime.longestStreak ? ` · 最长连续 ${fullNumber(lifetime.longestStreak)} 天` : ""}`}
         />
         <SummaryItem
           icon={<Activity />}
           label="历史总用量"
-          value={compact(activityTotal)}
-          foot="所有已记录日期合计"
+          value={compact(lifetime?.totalTokens ?? activityTotal)}
+          foot={lifetime?.totalTokens == null
+            ? "所有已记录日期合计"
+            : lifetime.totalCostUsd == null ? "各设备历史记录合计" : `各设备历史记录合计 · ${usd(lifetime.totalCostUsd)}`}
         />
         <SummaryItem
           icon={<Database />}
@@ -1402,7 +1430,7 @@ export function HistoryView({ data }: SecondaryProps) {
                       still listed under 所有客户端. */}
                   {clients.filter(Boolean).map((name) => (
                     <SelectItem key={name} value={name}>
-                      {name}
+                      {clientName(name)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1460,7 +1488,7 @@ export function HistoryView({ data }: SecondaryProps) {
                         <td data-label="客户端">
                           <span className="sv-session-source">
                             <BrandIcon name={session.client} size={26} />
-                            {session.client || "未提供"}
+                            {session.client ? clientName(session.client) : "未提供"}
                           </span>
                         </td>
                         <td data-label="最后活动">
@@ -1480,7 +1508,7 @@ export function HistoryView({ data }: SecondaryProps) {
                               },
                               {
                                 label: "客户端",
-                                value: session.client || "未提供",
+                                value: session.client ? clientName(session.client) : "未提供",
                               },
                               {
                                 label: "来源设备",

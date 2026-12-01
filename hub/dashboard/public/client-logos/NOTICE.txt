@@ -18,3 +18,6 @@ https://github.com/Javis603/token-monitor/tree/c61cbe998d69725589c03511f2f56d437
 
 Manus and OpenDesign icons from v0.87.0:
 https://github.com/Javis603/token-monitor/tree/b3dd5e25bd9ab89620eb6380c863e335d8b8751e/assets/icons
+
+Hark, Jcode, Junie, OpenCodeReview, Prime Agent and Thinking Machines icons from v0.102.0:
+https://github.com/Javis603/token-monitor/tree/15216847b2006c0b42e87f6e0c8a681cca43b0d9/assets/icons

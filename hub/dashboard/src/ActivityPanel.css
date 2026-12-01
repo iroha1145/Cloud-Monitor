@@ -28,6 +28,18 @@
 .cm-activity-grid-month { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .cm-activity-grid-day { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .cm-activity-grid-week { --cm-activity-week-cell: clamp(14px, 4.8vw, 24px); grid-auto-flow: column; grid-template-rows: repeat(7, var(--cm-activity-week-cell)); grid-auto-columns: var(--cm-activity-week-cell); justify-content: center; }
+/* Year: twelve small month grids, Monday first like the month view. */
+.cm-activity-year-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.cm-activity-year-nav strong { color: var(--ink); font-size: var(--fs-body); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
+.cm-activity-year-nav .sv-button { min-width: 44px; min-height: 44px; padding: 0 var(--space-2); }
+.cm-activity-year { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 12px; }
+.cm-activity-year-month > span { display: block; margin-bottom: 6px; color: var(--ink-2); font-size: var(--fs-meta); line-height: 1.5; }
+.cm-activity-grid-year { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.cm-activity-grid-year .cm-activity-cell { border-radius: 3px; }
+.cm-activity-grid-year .cm-activity-cell.is-selected { outline-offset: 1px; }
+.cm-activity-lifetime { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.cm-activity-lifetime h3 { margin: 0; color: var(--ink-2); font-size: var(--fs-meta); font-weight: 400; line-height: 1.5; }
+.cm-activity-lifetime .cm-activity-sampling-grid { margin-top: 10px; }
 .cm-activity-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 0 0 7px; color: var(--ink-2); text-align: center; font-size: var(--fs-meta); }
 .cm-activity-cell { display: grid; place-items: center; width: 100%; height: auto; aspect-ratio: 1; min-width: 0; min-height: 0; padding: 0; border-radius: 4px; font-size: var(--fs-meta); font-variant-numeric: tabular-nums; border: 1px solid transparent; color: var(--ink-2); background: var(--inset); }
 .cm-activity-grid-week .cm-activity-cell { height: var(--cm-activity-week-cell); }

@@ -332,7 +332,9 @@
 /* History */
 .app-shell .cm-activity-head { padding: var(--space-6); }
 .app-shell .cm-activity-body { background: transparent; }
-.app-shell .cm-activity-summary > span { padding: 10px 12px; }
+.app-shell .cm-activity-summary > span,
+.app-shell .cm-activity-sampling-grid > div { padding: 10px 12px; }
+.app-shell .cm-activity-sampling-grid { gap: 9px; }
 .app-shell .sv-history-sessions .sv-history-filters { padding: 14px 22px; background: transparent; border-bottom: 1px solid var(--line-soft); }
 .app-shell .sv-session-table thead { background: transparent; }
 .app-shell .archive-panel { padding: var(--space-6); }

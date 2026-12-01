@@ -5,9 +5,9 @@ import { finishAnimations, scrollIntoViewAndReveal, waitForReveal } from "./moti
 const require = createRequire(import.meta.url);
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/overview.json", import.meta.url), "utf8"));
 
-async function loadActivity(page: Page, mobile = false, mismatch = false) {
+async function loadActivity(page: Page, mobile = false, mismatch = false, calendar?: unknown) {
   const payload = structuredClone(fixture);
-  payload.features = { ...payload.features, subscriptions: false, provider_status: false, history_daily: false };
+  payload.features = { ...payload.features, subscriptions: false, provider_status: false, history_daily: false, ...(calendar ? { history_calendar: true } : {}) };
   payload.activity.daily = [{ day: "2026-08-22", total: 0 }, { day: "2026-08-23", total: null }, { day: "2026-08-24", total: 400 }, { day: "2026-08-25", total: 1000 }];
   payload.activity.hourly_today = { day: mismatch ? "2026-08-24" : "2026-08-25", buckets: [{ hour: 0, total: 0 }, { hour: 1, total: null }, { hour: 2, total: 500 }, { hour: 3, total: 500 }] };
   payload.activity.hourly = [];
@@ -16,7 +16,7 @@ async function loadActivity(page: Page, mobile = false, mismatch = false) {
   payload.activity.daily_mixed_basis = true;
   payload.activity.daily_archive_cutover_day = "2026-08-24";
   payload.activity.coverage = { first_sample_at: "2026-08-25T00:00:00Z", last_sample_at: "2026-08-25T01:00:00Z", expected_buckets: 100, observed_buckets: 33, coverage_percent: 32.8, attribution_mode: "delta-low-coverage", gap_count: 2, reset_count: 0, devices: [{ device_id: "desktop-qa", expected_buckets: 100, observed_buckets: 33, gap_count: 2, reset_count: 0 }] };
-  await page.route("**/api/**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(route.request().url().endsWith("/overview") ? payload : { items: [] }) }));
+  await page.route("**/api/**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(route.request().url().endsWith("/overview") ? payload : route.request().url().includes("/history/calendar") ? calendar : { items: [] }) }));
   await page.goto("/");
   if (mobile) {
     await page.getByRole("button", { name: "打开导航", exact: true }).click();
@@ -160,4 +160,135 @@ test("the activity grid is one Tab stop and arrow keys carry it between days", a
   // Leaving the grid takes a single Tab, not one per day.
   await page.keyboard.press("Tab");
   await expect(cells.and(page.locator(":focus"))).toHaveCount(0);
+});
+
+test("a server without the History calendar keeps the three views", async ({ page }) => {
+  await loadActivity(page);
+  const panel = page.locator(".cm-activity-panel");
+  await expect(panel.getByRole("tab")).toHaveText(["日", "周", "月"]);
+  await panel.getByRole("tab", { name: "月", exact: true }).focus();
+  await page.keyboard.press("End");
+  await expect(panel.getByRole("tab", { name: "月", exact: true })).toBeFocused();
+});
+
+test("a partial History calendar shows the last twelve months and says why", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  // The fixture's today is 2026-08-25, so the rolling window starts 2025-08-21.
+  await loadActivity(page, false, false, {
+    schema_version: 1, day_basis: "device-local", complete: false, coverage: "rolling-370-days",
+    summary: { activeDays: 3, longestStreak: 2, currentStreak: 1, peakDayTokens: 900, totalTokens: 2100, totalCostUsd: 4.5 },
+    days: [{ day: "2024-02-02", tokens: 5 }, { day: "2025-09-10", tokens: 600 }, { day: "2025-09-11", tokens: 900 }, { day: "2026-08-20", tokens: 600 }],
+    incomplete_devices: [{ deviceId: "old-linux", device: "Old Linux box", agentVersion: "0.87.0", reason: "no-history" },
+      { deviceId: "big-mac", device: "Studio", agentVersion: null, reason: "calendar-omitted" }],
+  });
+  const panel = page.locator(".cm-activity-panel");
+  await expect(panel.getByRole("tab")).toHaveText(["日", "周", "月", "年"]);
+  await expect(page.getByRole("region", { name: "历史活动概况" })).toContainText("最近 12 个月 · 最长连续 2 天");
+  await panel.getByRole("tab", { name: "年", exact: true }).click();
+  await expect(panel.locator(".cm-activity-head p")).toHaveText("最近 12 个月");
+  await expect(panel.locator(".cm-activity-year-nav strong")).toHaveText("2026 年");
+  await expect(panel.locator(".cm-activity-year-month")).toHaveCount(12);
+  await expect(panel.locator(".cm-activity-grid-year .cm-activity-cell")).toHaveCount(365);
+  // Inside the window a day without a row had no usage; the overview's own
+  // recent days win over the calendar's.
+  await expect(panel.locator('[data-day="2026-08-20"]')).toHaveAttribute("data-level", "3");
+  await expect(panel.locator('[data-day="2026-08-25"]')).toHaveAttribute("data-level", "4");
+  await expect(panel.locator('[data-day="2026-03-03"]')).toHaveAttribute("data-level", "0");
+  await expect(panel.locator(".cm-activity-grid-year .cm-activity-cell.is-future")).toHaveCount(128);
+  await expect(panel).toContainText("先显示最近 12 个月");
+  await expect(panel).toContainText("Old Linux box（0.87.0，没有历史记录）、Studio（单次上报过大，日历被省略）。");
+  await expect(panel.locator(".cm-activity-lifetime")).toContainText("最近 12 个月");
+  await expect(panel.locator(".cm-activity-lifetime")).toContainText("最长连续2 天");
+
+  const previous = panel.getByRole("button", { name: "上一年", exact: true });
+  await previous.click();
+  await expect(panel.locator(".cm-activity-year-nav strong")).toHaveText("2025 年");
+  // Nothing is known before the window: hatched, and no year further back
+  // even though the response carried a stray 2024 row.
+  await expect(previous).toBeDisabled();
+  await expect(panel.locator('.cm-activity-grid-year [data-level="unknown"]')).toHaveCount(232);
+  await expect(panel.locator('[data-day="2025-08-20"]')).toHaveAttribute("data-level", "unknown");
+  await expect(panel.locator('[data-day="2025-08-21"]')).toHaveAttribute("data-level", "0");
+  await expect(panel.locator('[data-day="2025-09-11"]')).toHaveAttribute("data-level", "4");
+  await expect(panel).toContainText("斜线格表示未记录的日期");
+
+  // Arrow keys walk the whole year, across the month grids.
+  await panel.locator('[data-day="2025-09-30"]').focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(panel.locator('[data-day="2025-10-01"]')).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(panel.locator('[data-day="2025-10-08"]')).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator('[data-day="2025-10-08"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "清除日期筛选" })).toBeVisible();
+  await expect(panel.locator('.cm-activity-grid-year .cm-activity-cell[tabindex="0"]')).toHaveCount(1);
+  await panel.getByRole("button", { name: "取消活动日期选择" }).click();
+
+  await panel.getByRole("button", { name: "下一年", exact: true }).click();
+  await expect(panel.locator(".cm-activity-year-nav strong")).toHaveText("2026 年");
+  await expect(panel.getByRole("button", { name: "下一年", exact: true })).toBeDisabled();
+  await panel.getByRole("tab", { name: "月", exact: true }).focus();
+  await page.keyboard.press("End");
+  await expect(panel.getByRole("tab", { name: "年", exact: true })).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test("the demo calendar is complete: every year back to the first day, with lifetime counts", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.clock.setFixedTime(new Date("2026-08-15T12:00:00"));
+  await page.goto("/");
+  await page.locator(".feel-navigation").getByRole("link", { name: "历史记录", exact: true }).click();
+  const panel = page.locator(".cm-activity-panel");
+  await expect(page.getByRole("region", { name: "历史活动概况" })).toContainText("全部历史");
+  await panel.getByRole("tab", { name: "年", exact: true }).click();
+  await expect(panel.locator(".cm-activity-head p")).toHaveText("全部历史");
+  await expect(panel.locator(".cm-activity-grid-year .cm-activity-cell.is-future")).toHaveCount(138);
+  await expect(panel.locator('.cm-activity-grid-year [data-level="unknown"]')).toHaveCount(0);
+  const previous = panel.getByRole("button", { name: "上一年", exact: true });
+  await previous.click();
+  await previous.click();
+  await expect(panel.locator(".cm-activity-year-nav strong")).toHaveText("2024 年");
+  await expect(previous).toBeDisabled();
+  // A leap year, and the days before the first recorded one are plain empty days.
+  await expect(panel.locator(".cm-activity-grid-year .cm-activity-cell")).toHaveCount(366);
+  await expect(panel.locator('[data-day="2024-01-01"]')).toHaveAttribute("data-level", "0");
+  await expect(panel.locator('.cm-activity-grid-year [data-level="unknown"]')).toHaveCount(0);
+  await expect(panel).not.toContainText("先显示最近 12 个月");
+  await expect(panel.locator(".cm-activity-lifetime dl > div")).toHaveCount(6);
+  // The year's cells do not join the per-cell response to the floating menu.
+  await expect(panel.locator(".cm-activity-grid-year [data-feel-item]")).toHaveCount(0);
+  // The year view passes the same accessibility audit as the rest, in both themes.
+  await page.addScriptTag({ path: require.resolve("axe-core/axe.min.js") });
+  const audit = () => page.evaluate(async () => {
+    const result = await (window as any).axe.run(document.querySelector(".cm-activity-panel"), {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa"] },
+    });
+    return result.violations.map((violation: any) => ({ id: violation.id, nodes: violation.nodes.slice(0, 3).map((node: any) => node.target) }));
+  });
+  await finishAnimations(panel);
+  expect(await audit()).toEqual([]);
+  await page.getByRole("combobox", { name: "外观设置" }).click();
+  await page.getByRole("option", { name: "深色", exact: true }).click();
+  await expect(page.locator("html")).toHaveClass("dark");
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme-switching");
+  await finishAnimations(panel);
+  expect(await audit()).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("quota windows name their product only where an account mixes them, and sessions show the latest model", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".feel-navigation").getByRole("link", { name: "配额与订阅", exact: true }).click();
+  const opencode = page.locator(".sv-quota-card").filter({ hasText: "OpenCode" });
+  await expect(opencode.locator(".sv-progress-label > span")).toHaveText(["Go · 7 天窗口", "Zen · 余额"]);
+  const codex = page.locator(".sv-quota-card").filter({ hasText: "Codex Pro" });
+  await expect(codex.locator(".sv-progress-label > span")).toHaveText(["5 小时窗口", "7 天窗口"]);
+  await page.locator(".feel-navigation").getByRole("link", { name: "历史记录", exact: true }).click();
+  const sessions = page.locator(".sv-history-sessions");
+  await expect(sessions.locator(".sv-session-source").first()).toHaveText("Codex");
+  await sessions.locator(".sv-session-toggle").first().click();
+  const fact = sessions.locator(".sv-session-detail .session-facts > div").filter({ hasText: "最近使用的模型" });
+  await expect(fact).toContainText("gpt-6-astra");
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { clientName, providerFor, providerName, quotaProviderName, vendorFor } from "../src/vendors.ts";
 
@@ -79,10 +80,27 @@ test("service-reported client ids keep their product names", () => {
   assert.equal(quotaProviderName("cursor", "cli"), "Cursor");
   assert.equal(providerName("manus"), "Manus");
   assert.equal(providerName("opendesign"), "OpenDesign");
+  // v0.88–v0.95: five more usage clients. Mistral's client is the Vibe CLI;
+  // its allowance row and its models keep the company name.
+  assert.equal(clientName("mistral"), "Mistral Vibe");
+  assert.equal(providerName("mistral"), "Mistral");
+  assert.equal(clientName("prime-agent"), "Prime Agent");
+  assert.equal(clientName("jcode"), "Jcode");
+  assert.equal(clientName("junie"), "Junie");
+  assert.equal(clientName("opencodereview"), "OpenCodeReview");
+});
+
+test("Inkling models are Thinking Machines', a -thinking suffix is not", () => {
+  for (const model of ["inkling-2-small", "openrouter/thinking-machines/inkling-2", "thinkingmachines/inkling"]) {
+    assert.equal(providerName(providerFor(model)), "Thinking Machines", model);
+    assert.equal(vendorFor(model)?.logo, "thinkingmachines", model);
+  }
+  assert.equal(providerFor("claude-opus-4-5-thinking"), "anthropic");
+  assert.equal(providerFor("house-model-thinking"), "other");
 });
 
 test("all official limit providers resolve to formatted product names", () => {
-  for (const [id, expected] of [
+  const named: [string, string][] = [
     ["claude", "Claude Code"],
     ["codex", "Codex"],
     ["opencode", "OpenCode"],
@@ -115,8 +133,14 @@ test("all official limit providers resolve to formatted product names", () => {
     ["notion", "Notion AI"],
     ["manus", "Manus"],
     ["opendesign", "OpenDesign"],
+    ["mistral", "Mistral"],
+    ["hark", "Hark"],
     ["thirdparty", "第三方接口"],
-  ]) {
-    assert.equal(providerName(id), expected, id);
-  }
+  ];
+  for (const [id, expected] of named) assert.equal(providerName(id), expected, id);
+  // The list above must cover the vendored catalogue: a kernel update that
+  // adds a provider fails here until the dashboard names it.
+  const require = createRequire(import.meta.url);
+  const { LIMIT_PROVIDER_IDS } = require("../../tm-core/vendor/src/shared/limits/providers.js");
+  assert.deepEqual([...LIMIT_PROVIDER_IDS].sort(), named.map(([id]) => id).sort());
 });

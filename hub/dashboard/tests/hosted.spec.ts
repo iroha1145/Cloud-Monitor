@@ -573,3 +573,27 @@ test("interrupted authentication can be retried after a cached page returns", as
   await page.getByRole("button", { name: "进入工作台" }).click();
   await expect(page.getByText("当前展示真实数据")).toBeAttached();
 });
+
+test("the real History calendar drives the year view, and says when it is not the whole history", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: "http://127.0.0.1:18888" });
+  try {
+    const page = await context.newPage();
+    const calendarResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/tm/history/calendar");
+    await login(page);
+    const response = await calendarResponse;
+    expect(response.status()).toBe(200);
+    const calendar = await response.json();
+    expect(calendar.schema_version).toBe(1);
+    // The fixture devices upload no compact calendar, as clients before v0.90 do.
+    expect(calendar.complete).toBe(false);
+    expect(calendar.coverage).toBe("rolling-370-days");
+    await page.getByRole("link", { name: "历史记录", exact: true }).first().click();
+    const panel = page.locator(".cm-activity-panel");
+    await panel.getByRole("tab", { name: "年", exact: true }).click();
+    await expect(panel.locator(".cm-activity-year-month")).toHaveCount(12);
+    await expect(panel.locator(".cm-activity-head p")).toHaveText("最近 12 个月");
+    await expect(panel).toContainText("先显示最近 12 个月");
+  } finally {
+    await context.close();
+  }
+});

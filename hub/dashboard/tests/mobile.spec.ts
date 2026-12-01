@@ -184,6 +184,9 @@ test.describe("mobile reading and actions", () => {
   test("native date selection and calendar taps feed the existing session filters", async ({
     page,
   }) => {
+    // The first cell is the first of the month, which must not be today: the
+    // demo's sessions are all today's, and the filter below expects none.
+    await page.clock.setFixedTime(new Date("2026-08-15T12:00:00"));
     await openDemo(page, "history");
     const date = page.getByLabel("按日期筛选会话", { exact: true });
     const firstDay = await page
@@ -202,7 +205,7 @@ test.describe("mobile reading and actions", () => {
     await page.getByRole("searchbox", { name: "搜索会话" }).fill("重构");
     await expect(page.locator(".sv-session-toggle")).toHaveCount(1);
     await page.getByRole("combobox", { name: "筛选会话客户端" }).tap();
-    await page.getByRole("option", { name: "claude", exact: true }).tap();
+    await page.getByRole("option", { name: "Claude Code", exact: true }).tap();
     await expect(
       page.getByRole("heading", { name: "没有匹配的会话" }),
     ).toBeVisible();
