@@ -21,6 +21,9 @@ export const VENDORS = [
   // a bare "step" is too common a word to match on its own.
   { id: "stepfun", name: "StepFun", logo: "stepfun", pattern: /stepfun|(?:^|[^a-z0-9])step-(?:\d|r\d|audio|tts|asr)/ },
   { id: "doubao", name: "Doubao", logo: "doubao", pattern: /doubao|bytedance/ },
+  // Inkling is Thinking Machines Lab's family. "machines" must follow
+  // "thinking", so a "-thinking" model suffix never matches.
+  { id: "thinkingmachines", name: "Thinking Machines", logo: "thinkingmachines", pattern: /inkling|thinking[ -]?machines/ },
   { id: "hunyuan", name: "Hunyuan", logo: "hunyuan", pattern: /hunyuan/ },
   { id: "cohere", name: "Cohere", logo: "cohere", pattern: /command-r|cohere|aya-/ },
   { id: "inflection", name: "Inflection", logo: "pi", pattern: /^pi$|^pi-|inflection/ },
@@ -55,6 +58,7 @@ const CLIENT_NAMES: Record<string, string> = {
   notion: "Notion AI",
   manus: "Manus",
   opendesign: "OpenDesign",
+  hark: "Hark",
   grok: "Grok",
   zai: "GLM",
   zaiteam: "GLM Team",
@@ -76,6 +80,13 @@ const CLIENT_TITLES: Record<string, string> = {
   kimi: "Kimi Code",
   qoder: "Qoder",
   qodercn: "Qoder (中国)",
+  // v0.88–v0.95 usage clients. "mistral" as a model vendor or an allowance
+  // provider stays "Mistral"; the usage client is the Vibe CLI.
+  mistral: "Mistral Vibe",
+  "prime-agent": "Prime Agent",
+  jcode: "Jcode",
+  junie: "Junie",
+  opencodereview: "OpenCodeReview",
   trae: "Trae",
   kiro: "Kiro",
   copilot: "GitHub Copilot",
@@ -124,6 +135,21 @@ export function providerName(provider: string): string {
   const key = provider.trim().toLowerCase();
   if (key === "other") return "其他";
   return VENDOR_NAMES[key] ?? CLIENT_NAMES[key] ?? CLIENT_TITLES[key] ?? provider;
+}
+
+/** Names for `windows[].productId`. Upstream sends ids only, so these follow
+ * each provider's own product names; an id not listed is shown as sent. */
+const PRODUCT_NAMES: Record<string, Record<string, string>> = {
+  opencode: { go: "Go", zen: "Zen" },
+  minimax: { mcode: "MiniMax Code", api: "API" },
+  volcengine: { "coding-plan": "Coding Plan", "agent-plan": "Agent Plan", ark: "方舟" },
+  alibaba: { "token-plan-team": "Token Plan 团队版", "token-plan-personal": "Token Plan 个人版" },
+  mimo: { console: "控制台", membership: "会员" },
+  muse: { code: "Muse Code", web: "网页版" },
+};
+
+export function quotaProductName(provider: string, productId: string): string {
+  return PRODUCT_NAMES[provider.trim().toLowerCase()]?.[productId] ?? productId;
 }
 
 /** Quota rows: Muse reports its CLI (Muse Code) and its web subscription as

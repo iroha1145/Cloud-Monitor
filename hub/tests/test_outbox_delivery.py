@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from conftest import TM_SECRET, limits_only_payload, make_cloud_app, record_from_payload, widget_style_payload
+from hub.body_limit import MAX_TM_BODY_BYTES
 from hub.db import Database
 from hub import tm_outbox as outbox, tm_snapshots as snapshots
 from hub.tm_forwarding import (
@@ -574,12 +575,12 @@ def boundary_payload(device="boundary", *, day=None):
             "today": {"key": str(day), "endsAt": f"{day + timedelta(days=1)}T00:00:00.000Z"},
         }
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-    payload["pad"] = "x" * (1024 * 1024 - len(raw))
-    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) == 1024 * 1024
+    payload["pad"] = "x" * (MAX_TM_BODY_BYTES - len(raw))
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) == MAX_TM_BODY_BYTES
     return payload
 
 
-def test_one_mebibyte_unstamped_request_preserves_every_input_field(delivery, monkeypatch):
+def test_full_size_unstamped_request_preserves_every_input_field(delivery, monkeypatch):
     cloud, queue, clock, core = delivery
     original = core.request
     sent = []
@@ -886,10 +887,10 @@ def test_full_queued_body_with_numeric_window_end_cannot_block_other_devices(dat
         "pad": "",
     }
     size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
-    payload["pad"] = "x" * (1024 * 1024 - size)
-    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) == 1024 * 1024
+    payload["pad"] = "x" * (MAX_TM_BODY_BYTES - size)
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) == MAX_TM_BODY_BYTES
     ambiguous = queue.enqueue(payload)  # Existing input contract accepts numeric endsAt.
-    assert database.fetchone("SELECT forward_payload_bytes FROM tm_ingest_outbox WHERE request_id=?", (ambiguous,))["forward_payload_bytes"] == 1024 * 1024
+    assert database.fetchone("SELECT forward_payload_bytes FROM tm_ingest_outbox WHERE request_id=?", (ambiguous,))["forward_payload_bytes"] == MAX_TM_BODY_BYTES
     clock.advance(120)
     queue.enqueue(usage("ready-after-invalid", 200))
     class Core:

@@ -7,6 +7,7 @@ type AuxSettlement = {
   subscriptions: AuxOutcome;
   providers: AuxOutcome;
   history: AuxOutcome;
+  calendar: AuxOutcome;
 };
 
 function retainMatchingHistory(next: TrendPoint[], previous: TrendPoint[]): {
@@ -49,12 +50,15 @@ function retainAuxiliary(
       subscriptionsUpdatedAt: previous.subscriptionsUpdatedAt,
       providers: previous.providers,
       trend: retained.points,
+      calendar: previous.calendar,
     };
   }
   let subscriptions = next.subscriptions;
   let subscriptionsUpdatedAt = next.subscriptionsUpdatedAt;
   let providers = next.providers;
   let trend = next.trend;
+  // A failed or skipped read keeps the calendar already on screen.
+  const calendar = settled.calendar === "fulfilled" ? next.calendar : previous.calendar;
   const notices = [...next.notices];
   if (settled.subscriptions === "rejected") {
     subscriptions = previous.subscriptions;
@@ -69,7 +73,7 @@ function retainAuxiliary(
     if (retained.keptComponents)
       notices.push("部分日期缓存组成暂未更新，已沿用上次的组成。");
   }
-  return { ...next, subscriptions, subscriptionsUpdatedAt, providers, trend, notices };
+  return { ...next, subscriptions, subscriptionsUpdatedAt, providers, trend, calendar, notices };
 }
 
 function outcome(disabled: boolean, result: PromiseSettledResult<unknown>): AuxOutcome {
@@ -138,9 +142,11 @@ export async function loadDashboard(
     features?.subscriptions === false ? Promise.resolve(undefined) : requestJSON(API_ENDPOINTS.subscriptions, token, signal),
     features?.provider_status === false ? Promise.resolve(undefined) : requestJSON(API_ENDPOINTS.providers, token, signal),
     features?.history_daily === false ? Promise.resolve(undefined) : requestJSON(`${API_ENDPOINTS.history}?limit=30`, token, signal),
+    // Only a server that announces the calendar has the route.
+    features?.history_calendar === true ? requestJSON(API_ENDPOINTS.calendar, token, signal) : Promise.resolve(undefined),
   ];
-  const [subs, providers, history] = await Promise.allSettled(requests);
-  for (const result of [subs, providers, history]) {
+  const [subs, providers, history, calendar] = await Promise.allSettled(requests);
+  for (const result of [subs, providers, history, calendar]) {
     if (result.status === "rejected" && isAuthFailure(result.reason)) throw result.reason;
   }
   if (signal?.aborted) throw signal.reason;
@@ -148,14 +154,17 @@ export async function loadDashboard(
     subscriptions: subs.status === "fulfilled" ? subs.value : undefined,
     providers: providers.status === "fulfilled" ? providers.value : undefined,
     history: history.status === "fulfilled" ? history.value : undefined,
+    calendar: calendar.status === "fulfilled" ? calendar.value : undefined,
     complete: true,
   });
   if (subs.status === "rejected") data.notices.push("订阅信息暂时未能加载。");
   if (providers.status === "rejected") data.notices.push("提供商状态暂时未能加载。");
   if (history.status === "rejected") data.notices.push("每日费用明细暂时未能加载。");
+  if (calendar.status === "rejected") data.notices.push("全部历史的活动日历暂时未能加载。");
   return retainAuxiliary(data, previous, {
     subscriptions: outcome(features?.subscriptions === false, subs),
     providers: outcome(features?.provider_status === false, providers),
     history: outcome(features?.history_daily === false, history),
+    calendar: outcome(features?.history_calendar !== true, calendar),
   });
 }

@@ -1,5 +1,5 @@
 """Wire contracts, sync routes and session/throughput fields introduced in v0.70.0,
-checked against the current vendored pin (v0.87.0)."""
+checked against the current vendored pin (v0.102.0)."""
 from __future__ import annotations
 
 import copy
@@ -11,6 +11,7 @@ import pytest
 
 from conftest import HUB_ROOT, READ_KEY, requires_node
 
+from hub.body_limit import MAX_TM_BODY_BYTES
 from hub.tm_snapshots import now_z
 from hub.tm_validate import PayloadValidationError, validate_ingest_payload
 
@@ -22,8 +23,8 @@ def test_vendor_matches_reviewed_pin_and_complete_closure():
         [sys.executable, str(HUB_ROOT / "tm-core" / "sync_vendor.py"), "--check"],
         capture_output=True, text=True, check=True,
     )
-    assert "v0.87.0 (b3dd5e25bd9ab89620eb6380c863e335d8b8751e)" in result.stdout
-    assert "27 source files" in result.stdout
+    assert "v0.102.0 (15216847b2006c0b42e87f6e0c8a681cca43b0d9)" in result.stdout
+    assert "45 source files" in result.stdout
 
 
 @requires_node
@@ -31,11 +32,11 @@ def test_vendored_hub_build_identity(node_hub):
     health = httpx.get(node_hub.url + "/api/health").json()
     expected = {
         "schemaVersion": 1,
-        "coreRevision": 107,
-        "coreBuildId": "sha256:c24a9376af5aafc39ba314f9824f178ce85243a6c9c51e72fc4bb368e35afaf0",
+        "coreRevision": 152,
+        "coreBuildId": "sha256:708793fee05eca8baef692878f25dda927c572fcb57f55757c5b483cc51448df",
         "runtime": "node-hub",
-        "runtimeRevision": 10,
-        "runtimeBuildId": "sha256:69781bfbe35c6d639a84ce41d36adda187d533c66b8d166ea65460832ef7ce13",
+        "runtimeRevision": 18,
+        "runtimeBuildId": "sha256:ab15c52cf45b5a91ac667cc949dadd0c6b7f13d9d1167752103f7b404979135a",
     }
     assert {key: health["hubBuild"][key] for key in expected} == expected
 
@@ -206,7 +207,7 @@ def test_v070_session_field_validation_and_sync_body_limits(cloud, node_hub):
     assert not_found.status_code == 404
     assert not_found.json() == {"error": "not_found"}
 
-    oversized = b'{"x":"' + (b"a" * (1024 * 1024 + 64)) + b'"}'
+    oversized = b'{"x":"' + (b"a" * (MAX_TM_BODY_BYTES + 64)) + b'"}'
     for path in (
         "/api/sync/content",
         "/api/sync/settings/modelAliases",

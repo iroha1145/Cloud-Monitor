@@ -27,12 +27,15 @@ from .db import Database
 from . import tm_outbox as outbox
 from .time_utils import iso_to_utc
 from .tm_snapshots import resolve_local_day, utc_z, write_snapshot
+from .body_limit import MAX_TM_BODY_BYTES
 from .tm_validate import is_limits_only_update, validate_ingest_payload
 
 log = logging.getLogger("tm-forwarding")
 
-MAX_FORWARD_BYTES = 16 * 1024 * 1024
-MAX_CORE_BODY_BYTES = 1024 * 1024
+# Room for sixteen full-size uploads while the core is unreachable, as before
+# the body ceiling doubled.
+MAX_FORWARD_BYTES = 16 * MAX_TM_BODY_BYTES
+MAX_CORE_BODY_BYTES = MAX_TM_BODY_BYTES  # the core's own readJsonBody ceiling
 FORWARD_TTL_SECONDS = 60 * 60
 MAX_FORWARD_ATTEMPTS = 8
 RETRY_BASE_SECONDS = 5
@@ -346,7 +349,7 @@ class ForwardingQueue:
                 if len(_serialized(incoming).encode("utf-8")) <= MAX_CORE_BODY_BYTES:
                     payload = incoming
                 elif not _explicit_core_day(payload) and _receipt_day(payload, receipt) != _receipt_day(payload, now):
-                    # Preserve the official 1MiB acceptance boundary without
+                    # Preserve the official acceptance boundary without
                     # deleting any input fields. If a frozen timestamp cannot
                     # fit, an ambiguous old-day payload must not become today.
                     outbox.expire_pending(self.db, row["request_id"], "forward_sample_time_missing_across_day")

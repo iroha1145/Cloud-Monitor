@@ -36,15 +36,19 @@ LIMITS = {
     "generic_key": 256,
 }
 
+# 官方核心对条数不设上限，只限正文体积。这里的条数上限只为挡住畸形载荷，
+# 必须宽于 2 MiB 正文装得下的真实条数：官方上报端在体积预算内尽量多带会话
+# （一条约 150 字节起），预算从 1 MiB 提到 2 MiB 后一次可带上万条。配额行在
+# v0.94 起按账户分行，一台设备可以有几十个服务商各带多个账户。
 COUNT_LIMITS = {
     "trackedClients": 64,
     "clients": 256,
     "models": 512,
     "clientModels": 64,      # client 个数
-    "sessions": 4096,
-    "projects": 2048,
+    "sessions": 16384,
+    "projects": 8192,
     "history_rows": 740,
-    "limits_providers": 64,
+    "limits_providers": 256,
 }
 
 PROTOTYPE_KEYS = {"__proto__", "constructor", "prototype"}

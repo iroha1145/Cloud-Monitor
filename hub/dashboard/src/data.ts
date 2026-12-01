@@ -17,6 +17,7 @@ export const API_ENDPOINTS = {
   subscriptions: "/api/v1/tm/subscriptions",
   providers: "/api/v1/tm/provider-status",
   history: "/api/v1/tm/history/daily",
+  calendar: "/api/v1/tm/history/calendar",
 } as const;
 
 export interface UsageComponents {
@@ -123,6 +124,8 @@ export interface Device {
   timeZone?: string;
   projectsEnabled?: boolean | null;
   historyAvailable?: boolean | null;
+  /** The device never reported a lifetime total: unknown, not zero. */
+  allTimeUnknown?: boolean;
   clientHealth?: ClientHealth[];
   clientStatus?: string;
   wslStatus?: string;
@@ -152,6 +155,9 @@ export interface Quota {
   kind?: string;
   metric: string;
   limitId?: string | null;
+  /** The provider's own name for the entitlement a window belongs to, such as
+   * OpenCode `go` and `zen`; absent on older devices. */
+  productId?: string | null;
   additional?: boolean;
   boundaryKind?: "reset" | "expiry" | "mixed" | null;
   resetDescription?: string | null;
@@ -169,6 +175,9 @@ export interface Quota {
     quotaGroup: string | null;
     monthSpend: number | null;
     allTimeSpend: number | null;
+    /** This month's web-search and page-fetch charges (DeepSeek). */
+    searchSpend: number | null;
+    fetchSpend: number | null;
     expiresAt: string | null;
   };
   resetCredits?: {
@@ -291,6 +300,8 @@ export interface Session {
   archived?: boolean | null;
   sessionKind?: string | null;
   reasoningEffort?: string | null;
+  /** The main-session model seen most recently; null when it is not known. */
+  latestModel?: string | null;
   deviceStale?: boolean | null;
 }
 
@@ -310,6 +321,7 @@ export interface DashboardFeatures {
   subscriptions?: boolean;
   provider_status?: boolean;
   history_daily?: boolean;
+  history_calendar?: boolean;
   [name: string]: boolean | undefined;
 }
 
@@ -347,6 +359,38 @@ export interface ActivityMetadata {
   coverage: ActivityCoverage | null;
 }
 
+export interface CalendarDay {
+  day: string;
+  totalTokens: number;
+  costUsd: number | null;
+  activeTimeMs: number | null;
+}
+
+/** Daily totals and lifetime counts from the official History. When some
+ * device has not reported its whole calendar, `complete` is false: the days
+ * then reach back only about a year and the counts are not lifetime counts. */
+export interface HistoryCalendar {
+  complete: boolean;
+  /** The devices that keep the calendar from being complete; null when the
+   * server did not say. */
+  incompleteDevices: {
+    name: string;
+    version: string | null;
+    reason: "no-history" | "no-calendar" | "calendar-omitted";
+  }[] | null;
+  days: CalendarDay[];
+  summary: {
+    totalTokens: number | null;
+    totalCostUsd: number | null;
+    activeDays: number | null;
+    currentStreak: number | null;
+    longestStreak: number | null;
+    peakDayTokens: number | null;
+    activeTimeMs: number | null;
+    favoriteModel: string | null;
+  };
+}
+
 /** One project's synchronized usage in a period. Model and client parts may
  * add up to less than the total: older clients and sessions without model
  * detail count only towards totalTokens. */
@@ -381,6 +425,8 @@ export interface DashboardData {
   features?: DashboardFeatures;
   /** Source dates and coverage stay separate from token totals. */
   activityMetadata?: ActivityMetadata;
+  /** Null when the server has no calendar endpoint or it could not be read. */
+  calendar?: HistoryCalendar | null;
   devices: Device[];
   quotas: Quota[];
   subscriptions: Subscription[];
@@ -850,6 +896,8 @@ export interface OverviewExtras {
   providers?: unknown;
   /** Optional /history/daily page, whose device-local dates match overview.trend. */
   history?: unknown;
+  /** Optional /history/calendar response. */
+  calendar?: unknown;
   /** Explicit reference time makes stale classification deterministic in tests. */
   now?: Date;
   /** Set when auxiliary requests have finished (success or failure). */
@@ -868,6 +916,44 @@ const sourceDate = (value: unknown): string | null => {
 };
 const sourceTimestamp = (value: unknown): string | null =>
   typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
+
+export function normalizeCalendar(value: unknown): HistoryCalendar | null {
+  if (!isRecord(value) || !Array.isArray(value.days)) return null;
+  const summary = record(value.summary);
+  const byDay = new Map<string, CalendarDay>();
+  for (const item of value.days.map(record)) {
+    const day = sourceDate(item.day);
+    if (day === null || !validCounter(item.tokens)) continue;
+    byDay.set(day, {
+      day,
+      totalTokens: item.tokens,
+      costUsd: sourceCounter(item.costUsd),
+      activeTimeMs: sourceCounter(item.activeTimeMs),
+    });
+  }
+  const reasons = ["no-history", "no-calendar", "calendar-omitted"] as const;
+  return {
+    complete: value.complete === true,
+    incompleteDevices: Array.isArray(value.incomplete_devices)
+      ? value.incomplete_devices.map(record).map((item) => ({
+          name: text(item.device) || text(item.deviceId).slice(0, 8) || "未命名设备",
+          version: optionalText(item.agentVersion),
+          reason: reasons.find((reason) => reason === item.reason) ?? "no-calendar",
+        }))
+      : null,
+    days: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+    summary: {
+      totalTokens: sourceCounter(summary.totalTokens),
+      totalCostUsd: sourceCounter(summary.totalCostUsd),
+      activeDays: sourceCounter(summary.activeDays),
+      currentStreak: sourceCounter(summary.currentStreak),
+      longestStreak: sourceCounter(summary.longestStreak),
+      peakDayTokens: sourceCounter(summary.peakDayTokens),
+      activeTimeMs: sourceCounter(summary.activeTimeMs),
+      favoriteModel: optionalText(summary.favoriteModel),
+    },
+  };
+}
 const sourceDateKey = (value: unknown, timeZone: string): string | null => {
   const stamp = sourceTimestamp(value);
   if (!stamp) return null;
@@ -1219,6 +1305,7 @@ export function normalizeOverview(
         typeof item.historyAvailable === "boolean"
           ? item.historyAvailable
           : null,
+      allTimeUnknown: item.allTimeTokensUnavailable === true,
       clientHealth: normalizeClientHealth(diagnostic),
       clientStatus: diagnosticText(diagnostic.clientStatus),
       wslStatus: diagnosticText(diagnostic.wslStatus),
@@ -1293,6 +1380,7 @@ export function normalizeOverview(
         kind: text(w.kind),
         metric: text(w.metric, "percentage"),
         limitId: optionalText(w.limitId),
+        productId: optionalText(w.productId),
         additional: w.additional === true,
         boundaryKind: ["reset", "expiry", "mixed"].includes(text(w.boundaryKind))
           ? text(w.boundaryKind) as Quota["boundaryKind"]
@@ -1314,6 +1402,8 @@ export function normalizeOverview(
           quotaGroup: optionalText(balanceObject.quotaGroup),
           monthSpend: optionalNumber(balanceObject.monthSpend),
           allTimeSpend: optionalNumber(balanceObject.allTimeSpend),
+          searchSpend: optionalNumber(balanceObject.searchSpend),
+          fetchSpend: optionalNumber(balanceObject.fetchSpend),
           expiresAt: optionalText(balanceObject.expiresAt),
         },
         resetCredits: quotaResetCredits(item.resetCredits),
@@ -1492,6 +1582,7 @@ export function normalizeOverview(
       archived: optionalBoolean(item.archived),
       sessionKind: optionalText(item.sessionKind),
       reasoningEffort: optionalText(item.reasoningEffort),
+      latestModel: optionalText(item.latestModel),
       deviceStale: optionalBoolean(item.deviceStale),
     };
   });
@@ -1662,6 +1753,7 @@ export function normalizeOverview(
     activity: activityData.activity,
     hourly: activityData.hourly,
     activityMetadata: activityData.metadata,
+    calendar: normalizeCalendar(extras.calendar),
   };
 }
 
@@ -1920,6 +2012,45 @@ function sumDemoPeriods(items: PeriodUsage[]): PeriodUsage {
 /** Deterministic, anonymous sample; dates follow the browser's local day.
  *  This is the single demo source for the web panel.
  *  `refreshes` adds a little usage to today, so each demo refresh shows new numbers. */
+/** Demo History: the 90 recent days plus about a year and a half of older
+ * ones, with idle days left out the way real History leaves them out. */
+function demoCalendar(recent: { day: string; totalTokens: number; costUsd: number | null }[], anchor: Date): HistoryCalendar {
+  const older = Array.from({ length: 560 }, (_, index) => {
+    const day = new Date(anchor.getTime() - (recent.length + 559 - index) * DAY).toISOString().slice(0, 10);
+    const weekend = [0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
+    const idle = index % 29 < 2 || (weekend && index % 3 === 0);
+    const weight = 0.22 + index / 1500 + Math.sin(index * 0.83) * 0.09 + Math.sin(index * 0.19) * 0.12;
+    const totalTokens = Math.round(52_000_000 * weight * (weekend ? 0.55 : 1));
+    return idle ? null : { day, totalTokens, costUsd: cents((totalTokens / 1_000_000) * 1.9) };
+  }).filter((row): row is NonNullable<typeof row> => row !== null);
+  const rows = [...older, ...recent].filter((row) => row.totalTokens > 0);
+  let run = 0;
+  let longestStreak = 0;
+  let previous = "";
+  for (const row of rows) {
+    const follows = previous !== "" && Date.parse(`${row.day}T12:00:00Z`) - Date.parse(`${previous}T12:00:00Z`) === DAY;
+    run = follows ? run + 1 : 1;
+    longestStreak = Math.max(longestStreak, run);
+    previous = row.day;
+  }
+  const days = rows.map((row) => ({ ...row, activeTimeMs: Math.round(row.totalTokens / 9_500) * 1000 }));
+  return {
+    complete: true,
+    incompleteDevices: null,
+    days,
+    summary: {
+      totalTokens: days.reduce((sum, row) => sum + row.totalTokens, 0),
+      totalCostUsd: cents(days.reduce((sum, row) => sum + (row.costUsd ?? 0), 0)),
+      activeDays: days.length,
+      currentStreak: run,
+      longestStreak,
+      peakDayTokens: days.reduce((most, row) => Math.max(most, row.totalTokens), 0),
+      activeTimeMs: days.reduce((sum, row) => sum + row.activeTimeMs, 0),
+      favoriteModel: DEMO_MODELS[0].id,
+    },
+  };
+}
+
 export function createDemoData(now = new Date(), refreshes = 0, timeZone = browserTimeZone()): DashboardData {
   const zone = safeTimeZone(timeZone);
   const today = dayKeyZoned(now, zone) ?? "";
@@ -2111,7 +2242,7 @@ export function createDemoData(now = new Date(), refreshes = 0, timeZone = brows
       messageCount: 8 + index * 3, modelCosts: { [session.models[0]]: session.costUsd ?? 0 },
       contextTokens: index === 1 ? 208000 : 146000, contextWindow: 200000,
       timedOutputTokens: output, timedDurationMs: Math.round(output / (48 + index) * 1000),
-      turnEnded: index > 1, deviceStale: false,
+      turnEnded: index > 1, deviceStale: false, latestModel: session.models[0],
       usageSource: "local-transcript", usageCoverage: "observed-only",
       unpricedTokens: index === 4 ? 1200 : 0,
     });
@@ -2173,7 +2304,11 @@ export function createDemoData(now = new Date(), refreshes = 0, timeZone = brows
       subscriptions: true,
       provider_status: true,
       history_daily: true,
+      history_calendar: true,
     },
+    calendar: demoCalendar(history.map(({ day, period }) => ({
+      day, totalTokens: period.totalTokens, costUsd: period.costUsd,
+    })), calendarDay),
     activityMetadata: {
       timeZone: zone,
       today,
@@ -2251,6 +2386,18 @@ export function createDemoData(now = new Date(), refreshes = 0, timeZone = brows
         limit: 50,
         currency: "USD",
         showMeter: false,
+      },
+      // One account, two products: a weekly Go allowance and a Zen balance.
+      { ...quota("opencode-go", "opencode", "OpenCode", "7 天窗口", 44, 5 * DAY), productId: "go" },
+      {
+        ...quota("opencode-zen", "opencode", "OpenCode", "余额", 0, 0),
+        productId: "zen",
+        metric: "credits",
+        usedPercent: null,
+        remaining: 12.4,
+        currency: "USD",
+        showMeter: false,
+        resetsAt: null,
       },
     ],
     subscriptionsUpdatedAt: now.toISOString(),

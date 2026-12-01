@@ -2,7 +2,8 @@ import type { Session } from "./data";
 
 const RUNNING_WINDOW_MS = 10 * 60 * 1000;
 const LIVE_ACTIVITY_TTL_MS = 30 * 1000;
-const LIVE_ACTIVITY_CLIENTS = new Set(["claude", "codex"]);
+// Mirrors upstream sessionActivityProviders: Antigravity joined in v0.99.
+const LIVE_ACTIVITY_CLIENTS = new Set(["claude", "codex", "antigravity"]);
 
 export function sessionActivity(session: Session, generatedAt: string): string {
   if (session.archived === true) return "闲置";

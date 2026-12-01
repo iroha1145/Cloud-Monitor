@@ -652,6 +652,7 @@ def test_body_limit_all_write_paths_configured(sync_app):
         "/api/sync/content",
         "/api/sync/settings/modelAliases",
         "/api/sync/settings/customPricing",
+        "/api/sync/settings/limitAccountPresentation",
         "/api/v1/system/update",
     }
     assert found["/api/v1/system/update"] == 4096

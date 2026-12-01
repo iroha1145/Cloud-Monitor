@@ -26,6 +26,7 @@ jobs:
         run: |
           node --check hub/tm-core/run.js
           node --check hub/tm-core/make_payload.js
+          node --check hub/tm-core/make_sync_payload.js
       - name: vendored 核心完整性（固定上游版本、完整依赖、逐文件哈希）
         run: python hub/tm-core/sync_vendor.py --check
       - name: hub 测试（含官方 Node hub 差分与可靠性故障路径）

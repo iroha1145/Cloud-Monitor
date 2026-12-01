@@ -1,17 +1,18 @@
 # TM Overview 响应契约（v2 + Cloud 扩展）
 
 `GET /api/v1/tm/overview` 与 `GET /api/v1/tm/subscriptions` 的面板数据契约。
-另有两条 **Cloud 扩展**（不是官方 Hub 协议）：
+另有三条 **Cloud 扩展**（不是官方 Hub 协议）：
 
 - `GET /api/v1/tm/provider-status`
 - `GET /api/v1/tm/history/daily`
+- `GET /api/v1/tm/history/calendar`
 
 **协议权威仍是 tm-core（vendored 官方 Node hub）**：totals/devices/limits/
 projects 直接来自官方 `/api/stats`，本层只做时间序列叠加与面板扩展，
 不重造官方聚合。官方 `/api/ingest` `/api/stats` `/api/history` SSE 订阅
 行为不得因本扩展改变。
 
-当前内核固定为 Token Monitor v0.87.0（`b3dd5e25bd9ab89620eb6380c863e335d8b8751e`）。支持 CatPaw（`catpaw`）、FX（`fx`）、MiniMax Code（`mcode`）、Factory Droid（`factory` / `droid`）、Muse Code（`muse`）、Goose（`goose`）客户端与 StepFun、Notion AI（`notion`）配额窗口；v0.71–v0.74 起 WorkBuddy 多个账号分开显示，多日汇总保留为 0 的未分类词元，官方项目汇总多出按模型的词元（`models`，网关的 `projects` 与 `projects_by_period` 也带出）；`limits` 原样传递官方完整配额记录，Token Plan 未提供实际点数余额时，网页只展示上报的用量比例。
+当前内核固定为 Token Monitor v0.102.0（`15216847b2006c0b42e87f6e0c8a681cca43b0d9`）。支持 CatPaw（`catpaw`）、FX（`fx`）、MiniMax Code（`mcode`）、Factory Droid（`factory` / `droid`）、Muse Code（`muse`）、Goose（`goose`）客户端与 StepFun、Notion AI（`notion`）配额窗口；v0.71–v0.74 起 WorkBuddy 多个账号分开显示，多日汇总保留为 0 的未分类词元，官方项目汇总多出按模型的词元（`models`，网关的 `projects` 与 `projects_by_period` 也带出）；`limits` 原样传递官方完整配额记录，Token Plan 未提供实际点数余额时，网页只展示上报的用量比例。
 
 v0.77 起 Cline 配额按凭据身份聚合：相同邮箱的不同密钥或登录账号分别保留，同一凭据在多台设备上的记录仍合并。
 
@@ -20,6 +21,18 @@ v0.80 起客户端多了 Senpi（`senpi`，网页显示为 OmO Native），`Senp
 v0.83 起会话多出 `reasoningEffort`（Codex 与 Claude 会话最近一次的推理强度，内核已规范化），概览的 `sessions` 与 `sessions_by_period` 原样带出，网页会话详情显示为「推理强度」；按模型的词元组成（`modelTokenComponents`）只留在官方 `/api/stats`，概览不带出。提示词缓存倒计时只对 Claude 会话显示，Codex 的估算倒计时由上游取消，旧设备和归档里的 Codex 记录也不再显示。
 
 v0.84–v0.87 起配额多了 Manus（`manus`）与 OpenDesign（`opendesign`）。Muse 的配额分两种来源：命令行 Muse Code（`source: "cli"`）仍每台设备一行；网页订阅（`source: "web"`）跨设备只留最新的一行。官方把配额服务商名改为 Muse，网页按来源显示为「Muse Code」或「Muse」，用量里的客户端仍叫 Muse Code。设备记录多出可选的 `deviceKind`（硬件图标提示，内核规范化，后续上报省略时保留），概览暂不带出。上报端会省略 15 分钟内已确认、没有变化的 `history`（省略即保留核心里的历史，`null` 清空），网关原样转发；增量上报（`/api/ingest/delta`）在网关终止，网关的成功回执不含 `upload`，上报端因此一直发完整载荷。
+
+v0.88–v0.102 起：
+
+- 用量客户端多了 Mistral Vibe（`mistral`，`vibe` 等写法由内核并入）、Prime Agent（`prime-agent`）、Jcode（`jcode`）、Junie（`junie`）、OpenCodeReview（`opencodereview`）；配额多了 Mistral（`mistral`）与 Hark（`hark`）。同一个 `mistral`，在用量里是客户端 Mistral Vibe，在配额和模型厂商里是 Mistral。
+- 会话多出 `latestModel`（最近一次观察到的主会话模型，内核已规范化；不知道时为 `null`），概览的 `sessions` 与 `sessions_by_period` 原样带出，网页会话详情显示为「最近使用的模型」。
+- 配额窗口多出 `productId`：同一账户下的不同产品，如 OpenCode 的 `go` 与 `zen`、MiniMax 的 `mcode` 与 `api`、火山引擎的 `coding-plan` / `agent-plan` / `ark`。官方只给标识不给名称，网页自己对照出名称（`vendors.ts` 的 `PRODUCT_NAMES`），没对照到的原样显示；一张卡片里有两种以上产品时，在窗口名称前写出产品名。旧设备的窗口没有这个字段。
+- 多账户：设备声明某个服务商有多个账户后（`limits.multiAccountProviders`），核心按 `accountKey` 分行，概览的 `limits` 里就是多行。
+- `limits` 各行的 `accountLabel` 与同一服务商各行之间的先后，按共享设置 `limitAccountPresentation` 调整（桌面端在 Hub 客户端或主机模式下自动同步这份设置）。口径照官方桌面端：`labels` 里有这个账户键或它的别名，就用那里的名称，空名称表示清掉自定义名称；没有就保留设备上报的 `accountLabel`。`order` 列出的账户在前，没列出的在后，服务商之间的顺序不变。这份设置读不到时配额照官方聚合的原样显示，概览不标 `partial`。
+- 余额对象多出 `searchSpend`、`fetchSpend`（DeepSeek 的联网搜索与网页抓取费用，只展示，不计入支出合计）。
+- 设备多出 `allTimeTokensUnavailable: true`：这台设备没报累计总量（核心据此不把它算作 0）。网页把它的累计用量写成「未提供」。字段缺失表示有累计总量。
+- 显示币种从 4 种增加到 14 种，日元、韩元没有小数位。订阅金额仍按百分之一单位的整数存（`amountMinor`），日元、韩元也一样。
+- 正文上限 2 MiB（原 1 MiB），与官方 Hub 一致。固定区间会话分页、累计项目分页、`/api/ingest/compact` 和增量上报经网关都不提供，原因见 ARCHITECTURE.md。
 
 鉴权：面板与 Cloud 扩展一律 `Authorization: Bearer ACCESS_TOKEN`。
 `TOKEN_MONITOR_SECRET` 不能读这些端点。Token Monitor 未启用 → 404。
@@ -48,7 +61,8 @@ v0.84–v0.87 起配额多了 Manus（`manus`）与 OpenDesign（`opendesign`）
     "activity_hourly": true,
     "subscriptions": true,
     "provider_status": true,                   // GET /api/v1/tm/provider-status
-    "history_daily": true                      // GET /api/v1/tm/history/daily
+    "history_daily": true,                     // GET /api/v1/tm/history/daily
+    "history_calendar": true                   // GET /api/v1/tm/history/calendar；旧网关没有这个键
   },
   "partial": false,                            // 辅助来源失败时为 true
   "partial_errors": [],                        // 见下方稳定错误码
@@ -337,6 +351,63 @@ UTC 日，也不是仪表盘日。多时区设备聚合时：
 - 设备时区不一致时 `mixed_time_zones: true`
 - `device_id` 筛选时返回该设备的 `device_time_zone`
 - **不允许静默改日期口径**
+
+## GET /api/v1/tm/history/calendar
+
+ACCESS_TOKEN，无参数。全历史每日合计与活跃天数，取自官方聚合 History
+（`/api/history` 的 `dailyTotals` 与 `summary`），不塞进每 5 分钟刷新的 Overview。
+网页只在 `features.history_calendar === true` 时请求它，用来画活动一览的
+「年」视图和历史页顶部的活跃天数、历史总用量。
+
+```jsonc
+{
+  "schema_version": 1,
+  "day_basis": "device-local",          // 日期是各设备的本地日期，按日期字符串合并
+  "complete": true,                     // 见下
+  "coverage": "all-time",               // complete 为 false 时是 "rolling-370-days"
+  "summary": {                          // 缺失或非法的项不出现
+    "totalTokens": 13423000000, "totalCostUsd": 22000.39,
+    "activeDays": 560, "currentStreak": 94, "longestStreak": 94,
+    "peakDayTokens": 90148000, "messages": 0, "activeTimeMs": 1411200000,
+    "favoriteModel": "gpt-6-astra"
+  },
+  "days": [                             // 按日期升序；只有有记录的日期
+    {"day": "2024-03-05", "tokens": 300, "costUsd": 0.3, "activeTimeMs": 60000}
+  ],
+  "incomplete_devices": [               // 只在 complete 为 false 且设备列表读得到时出现
+    {"deviceId": "old-linux", "device": "Old Linux box", "agentVersion": "0.87.0", "reason": "no-history"}
+  ]
+}
+```
+
+**完整与否（照官方口径，不自行补全）**：官方 v0.90 起每台设备另报一份全历史
+每日合计。核心只在**每一台有用量的设备**都报了完整日历时才合并出全历史
+（`summary.activeDaysComplete === true` 且有 `dailyTotals`），此时 `complete`
+为 `true`，`days` 是全部历史，`activeDays`、连续天数、单日最高都按全部历史算。
+只要有一台设备没报全——客户端早于 v0.90、关了历史记录、或者单次上报超出
+体积预算而省略了日历——`complete` 为 `false`，`days` 退回最近 370 天的逐日
+记录，`activeDays` 等也只按这 370 天算。网页在不完整时把范围写成
+「最近 12 个月」，并说明升级哪些设备后会补全。
+
+**`summary` 里有两类数字不随 `complete` 变**（照内核 `mergeHistories` 的算法）：
+
+- `totalTokens`、`totalCostUsd`、`unpricedTokens`、`messages`、`activeTimeMs`
+  来自月度汇总，始终是各设备历史记录的全部合计。
+- `favoriteModel` 来自逐日记录，始终只按最近 370 天算，`complete` 为 `true`
+  时也一样。
+
+网页据此标注：日历完整时写「近 12 个月最常用模型」，不完整时写「累计活跃时长」。
+
+`incomplete_devices` 列出是哪些设备让日历不完整，判定照内核的规则
+（`usage.js` 的 `aggregateHistory` 与 `history.js` 的 `mergeHistories`）：
+`reason` 为 `no-history`（有用量或累计未知，却没有历史记录）、`no-calendar`
+（有历史记录但没带全历史每日合计）或 `calendar-omitted`（单次上报超出体积预算，
+日历被上报端省略）。确认零用量且历史为空的设备不算。已经不用的设备只要还留在
+Hub 里就一直算，删掉它或让它升级上报一次才会消失。设备列表读不到时不带这个键
+（不是空数组），网页改用不点名的说明。
+
+`days` 里没有的日期：在范围以内表示当天没有用量；`complete` 为 `false` 时，
+范围以前的日期是没有记录，网页画成斜线格。核心不可用返回 502。
 
 ## GET /api/v1/tm/history/daily
 

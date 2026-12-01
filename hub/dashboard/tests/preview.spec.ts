@@ -50,6 +50,10 @@ test("overview preserves cache counts, period changes, and model details", async
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // On the first of a month the demo month is that one day, so 今日 and 本月
+  // read the same and the comparison below cannot tell them apart.
+  await page.clock.setFixedTime(new Date("2026-08-15T12:00:00"));
+  await page.reload();
   await expect(
     page.getByRole("button", { name: "查看 gpt-6-astra 详情" }),
   ).toBeVisible();
