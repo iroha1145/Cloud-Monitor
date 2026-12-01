@@ -9,6 +9,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from hub.body_limit import MAX_TM_BODY_BYTES
+from hub.tm_validate import COUNT_LIMITS
+
 from conftest import (
     READ_KEY,
     TM_SECRET,
@@ -264,7 +267,7 @@ def test_prune_keeps_daily_anchors_beyond_7d(tmp_path):
     ({"today": {"totalTokens": 1.5}}, "整数"),
     ({"today": {"totalTokens": 2**63}}, "2^53-1"),
     ({"today": {"__proto__": 1}}, "原型"),
-    ({"today": {"sessions": {f"s{i}": 1 for i in range(5000)}}}, "sessions"),
+    ({"today": {"sessions": {f"s{i}": 1 for i in range(COUNT_LIMITS["sessions"] + 1)}}}, "sessions"),
     ({"trackedClients": ["a"] * 100}, "trackedClients"),
     ({"updatedAt": "2099-01-01T00:00:00Z"}, "超前"),
 ])
@@ -350,9 +353,9 @@ def raw_app(tmp_path):
 
 def test_body_limit_chunked_no_content_length(raw_app):
     """分块 + 无 Content-Length：按实际字节判定。"""
-    pad = "a" * (600 * 1024)
-    part1 = json.dumps({"deviceId": "c", "pad": pad}).encode()[:600 * 1024]
-    part2 = ("a" * (500 * 1024)).encode()  # 合计 > 1MiB
+    half = MAX_TM_BODY_BYTES // 2 + 50 * 1024
+    part1 = json.dumps({"deviceId": "c", "pad": "a" * half}).encode()[:half]
+    part2 = ("a" * half).encode()  # 合计超过上限
     status, body = _asgi_call(raw_app, "/api/ingest", [part1, part2])
     assert status == 413
     assert b"payload_too_large" in body
@@ -360,14 +363,14 @@ def test_body_limit_chunked_no_content_length(raw_app):
 
 def test_body_limit_forged_small_content_length_ignored(raw_app):
     """Content-Length 造假为 1：ASGI 层不看头，仍按实际正文判定。"""
-    pad = ("a" * (1024 * 1024 + 10)).encode()
+    pad = ("a" * (MAX_TM_BODY_BYTES + 10)).encode()
     payload = b'{"deviceId":"forged","pad":"' + pad + b'"}'
     status, body = _asgi_call(raw_app, "/api/ingest", [payload])
     assert status == 413
 
 
 def test_body_limit_exact_boundary_accepted(raw_app, node_hub_free=None):
-    """恰好 1MiB 的合法正文不被拒（无 Content-Length，多块传输）。"""
+    """恰好到上限的合法正文不被拒（无 Content-Length，多块传输）。"""
     from conftest import NodeHub
     import tempfile
 
@@ -384,9 +387,9 @@ def test_body_limit_exact_boundary_accepted(raw_app, node_hub_free=None):
         )
         app = create_app(settings)
         prefix = json.dumps({"deviceId": "edge", "today": {"totalTokens": 1}})[:-1] + ","
-        quota = 1024 * 1024 - len(prefix.encode()) - 9  # '"pad":' + 引号2 + 闭合'}'
+        quota = MAX_TM_BODY_BYTES - len(prefix.encode()) - 9  # '"pad":' + 引号2 + 闭合'}'
         payload = prefix.encode() + b'"pad":' + json.dumps("a" * quota).encode() + b'}'
-        assert len(payload) == 1024 * 1024
+        assert len(payload) == MAX_TM_BODY_BYTES
         json.loads(payload)  # 合法 JSON
         half = len(payload) // 2
         status, body = _asgi_call(app, "/api/ingest", [payload[:half], payload[half:]])
@@ -398,9 +401,9 @@ def test_body_limit_exact_boundary_accepted(raw_app, node_hub_free=None):
 def test_body_limit_multibyte_utf8(raw_app):
     """多字节 UTF-8 正文按字节数而非字符数判定。"""
     char = "世"  # 3 bytes
-    count = (1024 * 1024) // 3 + 10  # > 1MiB
+    count = MAX_TM_BODY_BYTES // 3 + 10  # 字符数不到上限，字节数超过
     payload = json.dumps({"deviceId": "utf8", "pad": char * count}, ensure_ascii=False).encode("utf-8")
-    assert len(payload) > 1024 * 1024
+    assert len(payload) > MAX_TM_BODY_BYTES
     status, _ = _asgi_call(raw_app, "/api/ingest", [payload])
     assert status == 413
 

@@ -11,6 +11,7 @@ import pytest
 
 from conftest import HUB_ROOT, READ_KEY, requires_node
 
+from hub.body_limit import MAX_TM_BODY_BYTES
 from hub.tm_snapshots import now_z
 from hub.tm_validate import PayloadValidationError, validate_ingest_payload
 
@@ -206,7 +207,7 @@ def test_v070_session_field_validation_and_sync_body_limits(cloud, node_hub):
     assert not_found.status_code == 404
     assert not_found.json() == {"error": "not_found"}
 
-    oversized = b'{"x":"' + (b"a" * (1024 * 1024 + 64)) + b'"}'
+    oversized = b'{"x":"' + (b"a" * (MAX_TM_BODY_BYTES + 64)) + b'"}'
     for path in (
         "/api/sync/content",
         "/api/sync/settings/modelAliases",

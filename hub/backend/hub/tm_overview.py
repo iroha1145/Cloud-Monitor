@@ -87,6 +87,7 @@ TREND_DAYS = 30
 ACTIVITY_DAILY_DAYS = 90
 FINE_ACTIVITY_DAYS = 7
 SESSIONS_LIMIT = 100
+MODEL_NAME_LIMIT = 256
 GAP_BUCKETS = 2  # 相邻桶间隔超过 2 个槽位视为采样缺口（低覆盖）
 LATE_START_GRACE_MINUTES = 10  # 本地日开始后 10 分钟内的首桶不算晚启动
 OVERVIEW_REFRESH_TIMEOUT_SECONDS = 20.0
@@ -568,19 +569,115 @@ def daily_activity(
 # ---------------------------------------------------------------- 官方聚合整形
 
 
-def _collect_limits(stats: dict) -> list[dict]:
-    """官方聚合 limits.providers 透传，按 sourceDeviceId 附设备显示名。"""
+def _account_keys(entry: dict) -> list[str]:
+    aliases = entry.get("accountKeyAliases")
+    return [key for key in [entry.get("accountKey"), *(aliases if isinstance(aliases, list) else [])]
+            if isinstance(key, str) and key]
+
+
+def _collect_limits(stats: dict, presentation: Any = None) -> list[dict]:
+    """官方聚合 limits.providers 透传，按 sourceDeviceId 附设备显示名。
+
+    presentation 是桌面端共享的账户显示设置（limitAccountPresentation 的 value）：
+    每个服务商一组 labels（账户键 → 名称）和 order（账户键顺序）。口径照官方桌面端：
+    labels 里有这个账户键（或它的别名）就用那里的名称，空名称表示清掉自定义名称；
+    没有就保留行里原来的 accountLabel。order 只调整同一服务商各行之间的先后，
+    没列出的账户排在列出的后面，服务商之间的顺序不变。
+    """
     display = {str(d.get("deviceId")): _device_display(d) for d in stats.get("devices") or []}
     limits = stats.get("limits")
     providers = limits.get("providers") if isinstance(limits, dict) else None
+    groups = presentation if isinstance(presentation, dict) else {}
     out: list[dict] = []
     for entry in providers or []:
         if not isinstance(entry, dict):
             continue
         item = dict(entry)
         item["device"] = display.get(str(entry.get("sourceDeviceId") or ""), "")
+        group = groups.get(str(entry.get("provider") or ""))
+        labels = group.get("labels") if isinstance(group, dict) else None
+        if isinstance(labels, dict):
+            key = next((key for key in _account_keys(entry) if key in labels), None)
+            if key is not None:
+                label = labels[key]
+                if isinstance(label, str) and label.strip():
+                    item["accountLabel"] = label.strip()
+                else:
+                    item.pop("accountLabel", None)
         out.append(item)
+    for provider, group in groups.items():
+        order = group.get("order") if isinstance(group, dict) else None
+        if not isinstance(order, list) or not order:
+            continue
+        rank = {key: index for index, key in enumerate(order) if isinstance(key, str)}
+        slots = [index for index, item in enumerate(out) if str(item.get("provider") or "") == provider]
+        if len(slots) < 2:
+            continue
+        rows = sorted(
+            (out[index] for index in slots),
+            key=lambda row: min((rank[key] for key in _account_keys(row) if key in rank), default=len(rank)),
+        )
+        for index, row in zip(slots, rows):
+            out[index] = row
     return out
+
+
+def history_calendar(history: Any) -> dict:
+    """全历史每日合计与活跃天数，取自官方聚合 History。
+
+    官方 v0.90 起每台设备另报一份不带客户端和模型的全历史每日合计
+    （dailyTotals），核心按日期跨设备合并。只要有一台有用量的设备没报全，核心就
+    不给 dailyTotals、把 summary.activeDaysComplete 记为假，活跃天数只按最近 370 天
+    算——这里照样处理：complete 为假时 days 退回最近 370 天的 daily，不拿残缺的
+    全历史冒充完整。日期是各设备的本地日期。
+    """
+    source = history if isinstance(history, dict) else {}
+    raw_summary = source.get("summary") if isinstance(source.get("summary"), dict) else {}
+    totals = source.get("dailyTotals")
+    complete = raw_summary.get("activeDaysComplete") is True and isinstance(totals, list)
+    rows = totals if complete else source.get("daily")
+
+    def number(value: Any) -> Optional[float]:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if math.isfinite(value) and value >= 0 else None
+
+    days: dict[str, dict] = {}
+    for entry in rows if isinstance(rows, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        day = valid_day_key(str(entry.get("date") or "")[:10])
+        tokens = number(entry.get("tokens"))
+        if day is None or tokens is None:
+            continue
+        item: dict = {"day": day, "tokens": int(tokens)}
+        cost = number(entry.get("cost"))
+        if cost is not None:
+            item["costUsd"] = cost
+        active = number(entry.get("activeTimeMs"))
+        if active is not None:
+            item["activeTimeMs"] = int(active)
+        days[day] = item
+    summary: dict = {}
+    for field in ("totalTokens", "activeDays", "currentStreak", "longestStreak",
+                  "peakDayTokens", "messages", "activeTimeMs", "unpricedTokens"):
+        value = number(raw_summary.get(field))
+        if value is not None:
+            summary[field] = int(value)
+    total_cost = number(raw_summary.get("totalCost"))
+    if total_cost is not None:
+        summary["totalCostUsd"] = total_cost
+    favorite = raw_summary.get("favoriteModel")
+    if isinstance(favorite, str) and favorite.strip():
+        summary["favoriteModel"] = favorite.strip()[:MODEL_NAME_LIMIT]
+    return {
+        "schema_version": 1,
+        "day_basis": "device-local",
+        "complete": complete,
+        "coverage": "all-time" if complete else "rolling-370-days",
+        "summary": summary,
+        "days": [days[day] for day in sorted(days)],
+    }
 
 
 def _session_aggregate_time(stats: dict, now: Any = None) -> datetime:
@@ -722,7 +819,7 @@ def _collect_sessions(stats: dict, period: str = "today", *, now: Any = None) ->
                 "nativeSessionId", "t3ThreadId", "usageSource", "usageCoverage",
                 "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
                 "reasoningTokens", "messageCount", "modelCosts", "providers", "projectId",
-                "reasoningEffort",
+                "reasoningEffort", "latestModel",
             ):
                 if field in value:
                     item[field] = value[field]
@@ -870,6 +967,7 @@ def build_overview(
     raw_devices: Optional[list] = None,
     dashboard_time_zone: str = "UTC",
     provider_status_enabled: bool = True,
+    account_presentation: Any = None,
     now: Any = None,
 ) -> dict:
     """网页面板数据：官方 stats 透传 + 快照时间序列 + 面板扩展字段。"""
@@ -878,6 +976,10 @@ def build_overview(
         if not isinstance(record, dict):
             continue
         entry: dict[str, bool] = {}
+        # v0.101：设备没报累计总量时官方在设备记录上记这个标记（聚合后的设备摘要
+        # 里没有），面板据此写「未提供」而不是 0。
+        if record.get("allTimeTokensUnavailable") is True:
+            entry["allTimeTokensUnavailable"] = True
         if "projectsEnabled" in record:
             entry["projectsEnabled"] = record.get("projectsEnabled") is not False
         if "historyAvailable" in record:
@@ -972,6 +1074,7 @@ def build_overview(
             "subscriptions": True,
             "provider_status": bool(provider_status_enabled),
             "history_daily": True,
+            "history_calendar": True,
         },
         "partial": bool(partial_errors),
         "partial_errors": partial_errors,
@@ -989,7 +1092,7 @@ def build_overview(
         "period_windows": _latest_period_windows(stats),  # deprecated
         "period_windows_by_device": windows_by_device,
         "dashboard_period": dashboard_period,
-        "limits": _collect_limits(stats),
+        "limits": _collect_limits(stats, account_presentation),
         "sessions": sessions,
         "sessions_omitted": sessions_meta["session_details_incomplete"],  # deprecated
         "sessions_meta": sessions_meta,
@@ -1190,6 +1293,7 @@ def build_tm_overview_router(settings: Settings, db: Database) -> tuple[APIRoute
         raw_devices: Optional[list],
         devices_error: Optional[str],
         time_zone: str,
+        account_presentation: Any = None,
     ) -> dict:
         overview = build_overview(
             target_db,
@@ -1198,6 +1302,7 @@ def build_tm_overview_router(settings: Settings, db: Database) -> tuple[APIRoute
             raw_devices=raw_devices,
             dashboard_time_zone=time_zone,
             provider_status_enabled=settings.provider_status_enabled,
+            account_presentation=account_presentation,
         )
         if history_error:
             overview["partial"] = True
@@ -1269,16 +1374,21 @@ def build_tm_overview_router(settings: Settings, db: Database) -> tuple[APIRoute
             return data
 
         def _build() -> dict:
-            with ThreadPoolExecutor(max_workers=3) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 f_stats = pool.submit(_stats_sync)
                 f_hist = pool.submit(_fetch_sync, core, "/api/history")
                 f_dev = pool.submit(_fetch_sync, core, "/api/devices")
+                f_names = pool.submit(_fetch_sync, core, "/api/sync/settings/limitAccountPresentation")
                 stats = f_stats.result()
                 history, history_error = f_hist.result()
                 raw, devices_error = f_dev.result()
+                # 账户名称与顺序只是显示上的修饰：读不到就按官方聚合的原样显示，
+                # 不把总览标成 partial。
+                names, _names_error = f_names.result()
             raw_devices = raw.get("devices") if isinstance(raw, dict) else None
             return _assemble_overview(
-                target_db, stats, history, history_error, raw_devices, devices_error, time_zone
+                target_db, stats, history, history_error, raw_devices, devices_error, time_zone,
+                names.get("value") if isinstance(names, dict) else None,
             )
 
         try:
@@ -1343,6 +1453,16 @@ def build_tm_overview_router(settings: Settings, db: Database) -> tuple[APIRoute
         if request.query_params.get("url"):
             log.warning("provider-status ignored client url parameter")
         return envelope
+
+    @router.get("/api/v1/tm/history/calendar")
+    def tm_history_calendar(request: Request) -> dict:
+        """全历史每日合计与活跃天数（年度日历用）。不塞进每 5 分钟刷新的 Overview。"""
+        binding = resolve_access_binding(request, settings)
+        _target_db, core, _cache, _provider_svc = _resolve_scope(request, binding)
+        history, _ = _fetch_sync(core, "/api/history")
+        if history is None:
+            raise HTTPException(status_code=502, detail="tm-core 历史数据不可用")
+        return history_calendar(history)
 
     @router.get("/api/v1/tm/history/daily")
     def tm_history_daily(

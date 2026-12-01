@@ -6,7 +6,7 @@
 正文不再消费。伪造/缺失 Content-Length 均按实际正文判定。
 
 路径限额（P1-6 统一中间件）：
-- /api/ingest、/api/subscriptions：1 MiB（与官方 hub 一致）
+- /api/ingest、/api/subscriptions、/api/sync/*：2 MiB（与官方 hub 一致，v0.88 起由 1 MiB 提高）
 - /api/v1/system/update：4 KiB（在 main.py 配置，只接收目标 ref）
 """
 
@@ -15,7 +15,10 @@ from __future__ import annotations
 import json
 from typing import Mapping
 
-MAX_TM_BODY_BYTES = 1024 * 1024  # 与官方 readJsonBody 的 MAX_JSON_BODY_BYTES 一致
+# 与官方 uploadDelta.js 的 MAX_UPLOAD_BYTES（readJsonBody 的默认上限）一致。
+# 官方上报端按这个上限组装载荷；网关若仍收 1 MiB，超出的上报会先吃一次 413，
+# 再退回「1 MiB 兼容档」重发，那一档不带模型计时、历史组成和累计项目。
+MAX_TM_BODY_BYTES = 2 * 1024 * 1024
 
 DEFAULT_LIMITED_PATHS: Mapping[str, int] = {
     "/api/ingest": MAX_TM_BODY_BYTES,
@@ -23,6 +26,7 @@ DEFAULT_LIMITED_PATHS: Mapping[str, int] = {
     "/api/sync/content": MAX_TM_BODY_BYTES,
     "/api/sync/settings/modelAliases": MAX_TM_BODY_BYTES,
     "/api/sync/settings/customPricing": MAX_TM_BODY_BYTES,
+    "/api/sync/settings/limitAccountPresentation": MAX_TM_BODY_BYTES,
 }
 DEFAULT_LIMITED_PREFIXES: tuple[tuple[str, int], ...] = (
     ("/api/sync/settings/", MAX_TM_BODY_BYTES),

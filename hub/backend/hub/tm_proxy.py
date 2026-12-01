@@ -5,7 +5,7 @@
   多设备聚合（过期/陈旧判定）、history、limits、subscriptions、SSE 广播、
   devices.json 持久化。所有官方响应原样透传，不重造。
 - Python 本层: 鉴权（TOKEN_MONITOR_SECRET，与面板访问密钥隔离）、
-  转发前的严格载荷校验、ASGI 级 1MiB 限流、事务发件箱保证的 SQLite
+  转发前的严格载荷校验、ASGI 级 2MiB 限流、事务发件箱保证的 SQLite
   5 分钟桶快照、健康检查（live/ready）、/api/v1/tm/*（tm_overview.py）、
   v1 旧表迁移。
 
@@ -64,6 +64,18 @@ READ_TIMEOUT = 15.0
 # events, 4 also adds deltas. Version 2 and anything else get complete stats
 # events, the fallback the official hub documents for older widgets.
 STREAM_VERSIONS = frozenset({"3", "4"})
+# Shared settings groups the vendored hub stores (syncContent.js SHARED_SYNC_KINDS).
+# limitAccountPresentation (v0.9x) carries the account names and order people
+# set for their allowance rows; the dashboard reads it through the overview.
+SHARED_SYNC_KINDS = frozenset({"modelAliases", "customPricing", "limitAccountPresentation"})
+# Acknowledgements for side uploads this gateway does not offer. The core adds
+# the project-page pair whenever a payload carries allTimeProjectsRevision, with
+# no request header involved, so it would otherwise leak through a full
+# (non-minimal) response and send the producer to a route that is not there.
+UNOFFERED_INGEST_ACKS = frozenset({
+    "upload", "fixedRanges", "fixedRangeDelta", "fixedRangeBatch", "fixedRangeIndexDelta",
+    "dailySessionRanges", "fixedRangeRevision", "allTimeProjectPages", "allTimeProjectsRevision",
+})
 
 
 class UpstreamUnavailable(Exception):
@@ -146,7 +158,9 @@ class TmTenantScope:
     provider_status: Any = None
 
 
-def _proxy_response(resp: httpx.Response, *, minimal_ingest: bool = False) -> JSONResponse:
+def _proxy_response(
+    resp: httpx.Response, *, minimal_ingest: bool = False, drop: frozenset = frozenset(),
+) -> JSONResponse:
     headers = {}
     if "Retry-After" in resp.headers:
         headers["Retry-After"] = resp.headers["Retry-After"]
@@ -154,8 +168,11 @@ def _proxy_response(resp: httpx.Response, *, minimal_ingest: bool = False) -> JS
         content = resp.json()
     except ValueError:
         return JSONResponse(status_code=502, content={"error": "bad_gateway"}, headers=headers)
-    if minimal_ingest and resp.status_code == 200 and isinstance(content, dict) and content.get("ok") is True:
-        content = {key: content[key] for key in ("ok", "deviceId") if key in content}
+    if resp.status_code == 200 and isinstance(content, dict):
+        if minimal_ingest and content.get("ok") is True:
+            content = {key: content[key] for key in ("ok", "deviceId") if key in content}
+        elif drop:
+            content = {key: value for key, value in content.items() if key not in drop}
     return JSONResponse(status_code=resp.status_code, content=content, headers=headers)
 
 
@@ -297,15 +314,18 @@ def build_tm_router(settings: Settings, db: Database) -> APIRouter:
         # Trim only the external response after the forwarding queue saved it.
         # Delta uploads (v0.87 /api/ingest/delta) end here: the queue forwards
         # full payloads without X-Token-Monitor-Upload, so the core adds no
-        # `upload` baseline and producers keep sending complete uploads.
+        # `upload` baseline and producers keep sending complete uploads. The
+        # same holds for the fixed-range and project-page side uploads
+        # (v0.98–v0.101): no header is forwarded and their acknowledgements are
+        # removed, so producers keep every detail inline.
         minimal = request.headers.get("x-token-monitor-response", "").strip().lower() == "minimal"
         if attempt.request_id == request_id and attempt.response is not None:
-            return _proxy_response(attempt.response, minimal_ingest=minimal)
+            return _proxy_response(attempt.response, minimal_ingest=minimal, drop=UNOFFERED_INGEST_ACKS)
         completed = scope.forwarding.result_for_request(scope.core, request_id)
         if completed is not None:
             attempt = completed
             if completed.response is not None:
-                return _proxy_response(completed.response, minimal_ingest=minimal)
+                return _proxy_response(completed.response, minimal_ingest=minimal, drop=UNOFFERED_INGEST_ACKS)
         return JSONResponse(
             status_code=503,
             content={
@@ -421,7 +441,7 @@ def build_tm_router(settings: Settings, db: Database) -> APIRouter:
     @router.put("/api/sync/settings/{kind:path}")
     async def tm_put_sync_settings(kind: str, request: Request) -> JSONResponse:
         scope = tm_auth(request)
-        if kind not in ("modelAliases", "customPricing"):
+        if kind not in SHARED_SYNC_KINDS:
             return JSONResponse(status_code=404, content={"error": "not_found"})
         try:
             payload = await request.json()

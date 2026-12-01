@@ -186,11 +186,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             # 与路由能力对齐：tm 路由含 PUT /api/subscriptions、DELETE /api/devices/{id}
             allow_methods=["GET", "POST", "PUT", "DELETE"],
             # X-Token-Monitor-Upload：v0.87 起官方上报端随完整上报发送；网关不提供
-            # 增量上报（见 tm_proxy 的 ingest），只是不让带这个头的请求被预检拒掉
+            # 增量上报（见 tm_proxy 的 ingest），只是不让带这个头的请求被预检拒掉。
+            # X-Token-Monitor-Fixed-Ranges（v0.98 起）同理：固定区间分页上传不提供
             allow_headers=[
                 "Authorization", "Content-Type", "X-Token-Monitor-Secret",
                 "X-Token-Monitor-Response", "X-Token-Monitor-Stream",
-                "X-Token-Monitor-Upload", "X-CM-Time-Zone",
+                "X-Token-Monitor-Upload", "X-Token-Monitor-Fixed-Ranges", "X-CM-Time-Zone",
             ],
         )
 
