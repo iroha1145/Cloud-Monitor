@@ -386,9 +386,17 @@ ACCESS_TOKEN，无参数。全历史每日合计与活跃天数，取自官方�
 为 `true`，`days` 是全部历史，`activeDays`、连续天数、单日最高都按全部历史算。
 只要有一台设备没报全——客户端早于 v0.90、关了历史记录、或者单次上报超出
 体积预算而省略了日历——`complete` 为 `false`，`days` 退回最近 370 天的逐日
-记录，`activeDays` 等也只按这 370 天算；`totalTokens`、`totalCostUsd` 来自
-月度汇总，仍是各设备历史记录的全部合计。网页在不完整时把范围写成
+记录，`activeDays` 等也只按这 370 天算。网页在不完整时把范围写成
 「最近 12 个月」，并说明升级哪些设备后会补全。
+
+**`summary` 里有两类数字不随 `complete` 变**（照内核 `mergeHistories` 的算法）：
+
+- `totalTokens`、`totalCostUsd`、`unpricedTokens`、`messages`、`activeTimeMs`
+  来自月度汇总，始终是各设备历史记录的全部合计。
+- `favoriteModel` 来自逐日记录，始终只按最近 370 天算，`complete` 为 `true`
+  时也一样。
+
+网页据此标注：日历完整时写「近 12 个月最常用模型」，不完整时写「累计活跃时长」。
 
 `incomplete_devices` 列出是哪些设备让日历不完整，判定照内核的规则
 （`usage.js` 的 `aggregateHistory` 与 `history.js` 的 `mergeHistories`）：

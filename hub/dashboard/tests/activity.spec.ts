@@ -177,7 +177,8 @@ test("a partial History calendar shows the last twelve months and says why", asy
   // The fixture's today is 2026-08-25, so the rolling window starts 2025-08-21.
   await loadActivity(page, false, false, {
     schema_version: 1, day_basis: "device-local", complete: false, coverage: "rolling-370-days",
-    summary: { activeDays: 3, longestStreak: 2, currentStreak: 1, peakDayTokens: 900, totalTokens: 2100, totalCostUsd: 4.5 },
+    summary: { activeDays: 3, longestStreak: 2, currentStreak: 1, peakDayTokens: 900, totalTokens: 2100, totalCostUsd: 4.5,
+      activeTimeMs: 7_200_000, favoriteModel: "opus-4.5" },
     days: [{ day: "2024-02-02", tokens: 5 }, { day: "2025-09-10", tokens: 600 }, { day: "2025-09-11", tokens: 900 }, { day: "2026-08-20", tokens: 600 }],
     incomplete_devices: [{ deviceId: "old-linux", device: "Old Linux box", agentVersion: "0.87.0", reason: "no-history" },
       { deviceId: "big-mac", device: "Studio", agentVersion: null, reason: "calendar-omitted" }],
@@ -200,6 +201,10 @@ test("a partial History calendar shows the last twelve months and says why", asy
   await expect(panel).toContainText("Old Linux box（0.87.0，没有历史记录）、Studio（单次上报过大，日历被省略）。");
   await expect(panel.locator(".cm-activity-lifetime")).toContainText("最近 12 个月");
   await expect(panel.locator(".cm-activity-lifetime")).toContainText("最长连续2 天");
+  // Active time comes from the monthly tier and stays lifetime, so under this
+  // heading it has to say so; the favourite model is a twelve-month figure anyway.
+  await expect(panel.locator(".cm-activity-lifetime dt")).toHaveText(
+    ["活跃天数", "当前连续", "最长连续", "单日最高", "累计活跃时长", "最常用模型"]);
 
   const previous = panel.getByRole("button", { name: "上一年", exact: true });
   await previous.click();
@@ -257,6 +262,10 @@ test("the demo calendar is complete: every year back to the first day, with life
   await expect(panel.locator('.cm-activity-grid-year [data-level="unknown"]')).toHaveCount(0);
   await expect(panel).not.toContainText("先显示最近 12 个月");
   await expect(panel.locator(".cm-activity-lifetime dl > div")).toHaveCount(6);
+  // The core picks the favourite model from the last 370 days even when the
+  // calendar is complete, so it is the one fact here that names its own range.
+  await expect(panel.locator(".cm-activity-lifetime dt")).toHaveText(
+    ["活跃天数", "当前连续", "最长连续", "单日最高", "活跃时长", "近 12 个月最常用模型"]);
   // The year's cells do not join the per-cell response to the floating menu.
   await expect(panel.locator(".cm-activity-grid-year [data-feel-item]")).toHaveCount(0);
   // The year view passes the same accessibility audit as the rest, in both themes.

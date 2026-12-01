@@ -182,8 +182,12 @@ export function ActivityPanel({ data, selected, onSelect }: {
     ["当前连续", lifetime.currentStreak === null ? null : `${full(lifetime.currentStreak)} 天`],
     ["最长连续", lifetime.longestStreak === null ? null : `${full(lifetime.longestStreak)} 天`],
     ["单日最高", lifetime.peakDayTokens === null ? null : `${compact(lifetime.peakDayTokens)} 词元`],
-    ["活跃时长", lifetime.activeTimeMs ? `${full(Math.round(lifetime.activeTimeMs / 3_600_000))} 小时` : null],
-    ["最常用模型", lifetime.favoriteModel],
+    // Two facts do not follow the calendar. The core sums active time from the
+    // monthly tier, so it is always lifetime; it picks the favourite model from
+    // the rolling daily tier, so it is always the last 370 days. Each says so
+    // when the heading above would claim otherwise.
+    [calendar?.complete ? "活跃时长" : "累计活跃时长", lifetime.activeTimeMs ? `${full(Math.round(lifetime.activeTimeMs / 3_600_000))} 小时` : null],
+    [calendar?.complete ? "近 12 个月最常用模型" : "最常用模型", lifetime.favoriteModel],
   ] as [string, string | null][]).filter((fact): fact is [string, string] => fact[1] !== null);
   const hourlyMessage = {
     disabled: "服务尚未启用小时分布。",
