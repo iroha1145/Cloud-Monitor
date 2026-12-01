@@ -13,7 +13,7 @@ import pytest
 from conftest import HUB_ROOT, READ_KEY, agent_style_payload, requires_node, widget_style_payload
 
 from hub.body_limit import MAX_TM_BODY_BYTES
-from hub.tm_overview import _collect_limits, history_calendar
+from hub.tm_overview import _collect_limits, calendar_blockers, history_calendar
 from hub.tm_snapshots import now_z
 
 READ = {"Authorization": f"Bearer {READ_KEY}"}
@@ -187,8 +187,7 @@ def test_account_names_and_order_follow_the_shared_setting(cloud, node_hub):
     assert cloud.put("/api/sync/settings/somethingElse", headers=headers,
                      json={"baseRevision": 0, "value": {}}).status_code == 404
 
-    # The setting is stored after the overview was cached; a new upload refreshes it.
-    assert cloud.post("/api/ingest", json=_later(payload, 1), headers=headers).status_code == 200
+    # Storing the setting drops the cached overview: the names show at once.
     after = _claude_rows(cloud)
     assert [row["accountKey"] for row in after] == [KEY_B, KEY_A]
     assert after[0]["accountLabel"] == "工作账户"
@@ -249,6 +248,7 @@ def test_history_calendar_is_all_time_only_when_every_device_reports_it(cloud, n
     assert calendar["summary"]["activeDays"] == 3
     assert calendar["summary"]["peakDayTokens"] == 900
     assert calendar["day_basis"] == "device-local"
+    assert "incomplete_devices" not in calendar
     assert cloud.get("/api/v1/tm/overview", headers=READ).json()["features"]["history_calendar"] is True
 
     # One device with usage but no compact calendar (an older client): the core
@@ -261,6 +261,9 @@ def test_history_calendar_is_all_time_only_when_every_device_reports_it(cloud, n
     assert mixed["complete"] is False and mixed["coverage"] == "rolling-370-days"
     assert [(row["day"], row["tokens"]) for row in mixed["days"]] == [recent[0], (recent[1][0], 950)]
     assert mixed["summary"]["activeDays"] == 2
+    # ...and names the device that stands in the way.
+    assert mixed["incomplete_devices"] == [{
+        "deviceId": "v102-legacy", "device": "build-server", "agentVersion": "1.8.2", "reason": "no-calendar"}]
 
     assert cloud.get("/api/v1/tm/history/calendar").status_code in (401, 403)
 
@@ -324,3 +327,39 @@ def test_allowance_products_and_unknown_lifetime_totals_pass_through(cloud, node
     assert cloud.post("/api/ingest", json=known, headers=node_hub.headers()).status_code == 200
     overview = cloud.get("/api/v1/tm/overview", headers=READ).json()
     assert "allTimeTokensUnavailable" not in next(d for d in overview["devices"] if d["deviceId"] == "v102-known")
+
+
+def test_calendar_blockers_follow_the_core_rule():
+    complete = {"daily": [], "monthly": [], "dailyTotals": [{"date": "2026-01-01", "tokens": 1}],
+                "summary": {"activeDaysComplete": True}}
+    devices = [
+        {"deviceId": "ok", "hostname": "Modern", "periods": {"allTime": {"totalTokens": 9}}, "history": complete},
+        # Usage but no History at all: an older client, or History switched off.
+        {"deviceId": "old", "hostname": "Old", "agentVersion": "0.87.0", "periods": {"allTime": {"totalTokens": 9}}},
+        # A lifetime total nobody reported counts as usage that may own dates.
+        {"deviceId": "unknown", "allTimeTokensUnavailable": True, "periods": {"allTime": {"totalTokens": 0}}},
+        # A stored zero beside a positive month was a missing counter, not a zero.
+        {"deviceId": "zeroed", "periods": {"allTime": {"totalTokens": 0}, "month": {"totalTokens": 5}}},
+        # Confirmed zero usage owns no dates, with or without an empty History.
+        {"deviceId": "idle", "periods": {"allTime": {"totalTokens": 0}}},
+        {"deviceId": "idle-history", "periods": {"allTime": {"totalTokens": 0}},
+         "history": {"daily": [], "monthly": [], "summary": {}}},
+        # History without the compact calendar, and one that left it out for size.
+        {"deviceId": "pre-v090", "hostname": "Laptop", "periods": {"allTime": {"totalTokens": 9}},
+         "history": {"daily": [{"date": "2026-01-01", "tokens": 9}], "monthly": [], "summary": {}}},
+        {"deviceId": "too-big", "periods": {"allTime": {"totalTokens": 9}},
+         "history": {"daily": [], "monthly": [], "dailyTotalsOmitted": 900,
+                     "summary": {"activeDaysComplete": False}}},
+        "junk",
+    ]
+    assert [(row["deviceId"], row["reason"]) for row in calendar_blockers(devices)] == [
+        ("old", "no-history"), ("unknown", "no-history"), ("zeroed", "no-history"),
+        ("pre-v090", "no-calendar"), ("too-big", "calendar-omitted"),
+    ]
+    named = calendar_blockers(devices)[0]
+    assert named == {"deviceId": "old", "device": "Old", "agentVersion": "0.87.0", "reason": "no-history"}
+    assert calendar_blockers(None) == []
+    # Without a readable device list the calendar names nobody rather than
+    # claiming an empty list.
+    assert "incomplete_devices" not in history_calendar({"daily": [], "summary": {}})
+    assert history_calendar({"daily": [], "summary": {}}, devices)["incomplete_devices"]

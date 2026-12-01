@@ -622,7 +622,63 @@ def _collect_limits(stats: dict, presentation: Any = None) -> list[dict]:
     return out
 
 
-def history_calendar(history: Any) -> dict:
+def calendar_blockers(raw_devices: Any) -> list[dict]:
+    """哪些设备让全历史日历不完整（镜像 vendored usage.js 的 aggregateHistory 与
+    history.js 的 mergeHistories）。
+
+    - 没有历史记录、累计用量未知或大于 0 的设备：核心补一个「不完整」占位。
+    - 有历史记录但没带完整的 dailyTotals（客户端早于 v0.90，或单次上报超出体积
+      预算而省略了日历）的设备。
+    确认零用量、历史为空的设备不算。已经不用的设备只要还留在 Hub 里就一直算。
+    """
+    def number(value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return math.nan
+        return float(value)
+
+    out: list[dict] = []
+    for record in raw_devices if isinstance(raw_devices, list) else []:
+        if not isinstance(record, dict):
+            continue
+        periods = record.get("periods") if isinstance(record.get("periods"), dict) else {}
+
+        def period_total(name: str) -> float:
+            period = record.get(name) if isinstance(record.get(name), dict) else periods.get(name)
+            return number(period.get("totalTokens")) if isinstance(period, dict) else math.nan
+
+        total = math.nan if record.get("allTimeTokensUnavailable") is True else period_total("allTime")
+        if total == 0 and any(period_total(name) > 0 for name in ("today", "month")):
+            total = math.nan
+        history = record.get("history")
+        reason = None
+        if not isinstance(history, dict):
+            if not math.isfinite(total) or round(total) > 0:
+                reason = "no-history"
+        else:
+            summary = history.get("summary") if isinstance(history.get("summary"), dict) else {}
+            totals = history.get("dailyTotals")
+            vouched = summary.get("activeDaysComplete") is True
+            empty = (
+                not history.get("daily") and not history.get("monthly") and not totals
+                and not history.get("dailyTotalsOmitted")
+                and not number(summary.get("activeDays")) > 0
+                and not number(summary.get("totalTokens")) > 0
+            )
+            if not vouched and total == 0 and empty:
+                continue
+            if not (vouched and isinstance(totals, list)):
+                reason = "calendar-omitted" if history.get("dailyTotalsOmitted") else "no-calendar"
+        if reason is not None:
+            out.append({
+                "deviceId": record.get("deviceId"),
+                "device": _device_display(record),
+                "agentVersion": record.get("agentVersion") if isinstance(record.get("agentVersion"), str) else None,
+                "reason": reason,
+            })
+    return out
+
+
+def history_calendar(history: Any, raw_devices: Any = None) -> dict:
     """全历史每日合计与活跃天数，取自官方聚合 History。
 
     官方 v0.90 起每台设备另报一份不带客户端和模型的全历史每日合计
@@ -670,7 +726,7 @@ def history_calendar(history: Any) -> dict:
     favorite = raw_summary.get("favoriteModel")
     if isinstance(favorite, str) and favorite.strip():
         summary["favoriteModel"] = favorite.strip()[:MODEL_NAME_LIMIT]
-    return {
+    calendar = {
         "schema_version": 1,
         "day_basis": "device-local",
         "complete": complete,
@@ -678,6 +734,11 @@ def history_calendar(history: Any) -> dict:
         "summary": summary,
         "days": [days[day] for day in sorted(days)],
     }
+    # Named only when the device list was readable: an empty list would claim
+    # that no device stands in the way.
+    if not complete and isinstance(raw_devices, list):
+        calendar["incomplete_devices"] = calendar_blockers(raw_devices)
+    return calendar
 
 
 def _session_aggregate_time(stats: dict, now: Any = None) -> datetime:
@@ -1462,7 +1523,8 @@ def build_tm_overview_router(settings: Settings, db: Database) -> tuple[APIRoute
         history, _ = _fetch_sync(core, "/api/history")
         if history is None:
             raise HTTPException(status_code=502, detail="tm-core 历史数据不可用")
-        return history_calendar(history)
+        raw, _ = _fetch_sync(core, "/api/devices")
+        return history_calendar(history, raw.get("devices") if isinstance(raw, dict) else None)
 
     @router.get("/api/v1/tm/history/daily")
     def tm_history_daily(

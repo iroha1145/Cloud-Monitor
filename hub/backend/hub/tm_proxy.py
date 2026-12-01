@@ -457,6 +457,9 @@ def build_tm_router(settings: Settings, db: Database) -> APIRouter:
                 )
             except UpstreamUnavailable as exc:
                 return _unavailable_response(exc)
+            # Account names and order are part of the cached overview.
+            if resp.status_code == 200 and kind == "limitAccountPresentation":
+                _invalidate_overview(scope)
             return _proxy_response(resp)
 
         return await run_in_threadpool(_put)
