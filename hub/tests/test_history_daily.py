@@ -115,7 +115,9 @@ def test_history_daily_http_contract(cloud):
 @requires_node
 def test_overview_does_not_embed_370_days(cloud):
     db = cloud.app.state.db
-    today = dt.date(2026, 8, 22)
+    # The endpoint reads the real clock, so seed back from today: a fixed date
+    # drifts out of the 90-day window, as 2026-08-22 did in late November.
+    today = dt.datetime.now(dt.timezone.utc).date()
     for i in range(120):
         day = (today - dt.timedelta(days=i)).isoformat()
         seed(db, "long", day, f"{day}T23:00:00.000Z", 10)
